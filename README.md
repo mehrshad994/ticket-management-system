@@ -1,0 +1,118 @@
+
+# NovaStore - Ticket Management System
+
+A RESTful customer support ticket management system built with Python, FastAPI, and SQLite.
+
+## Features
+
+- User authentication with JWT
+- Secure password hashing using Argon2id
+- Role-Based Access Control (Admin, Agent, Customer)
+- Ownership-based authorization
+- Ticket creation and management
+- Ticket status and priority management
+- Pagination, filtering, and sorting
+- SQLite persistence
+- JSON to SQLite data migration
+- Automated tests with pytest
+
+## Tech Stack
+
+- Python
+- FastAPI
+- SQLite
+- SQL
+- JWT
+- Argon2id
+- Pytest
+
+## Project Structure
+
+```text
+api/             REST API and authentication endpoints
+config/          Application configuration
+data/            Sample data
+models/          Domain models
+repositories/    Repository interfaces
+scripts/         Utility scripts
+services/        Business logic
+storage/         Data persistence
+tests/           Automated tests
+utils/           Validators, exceptions, and logging
+```
+
+## Installation
+
+Clone the repository:
+
+```bash
+git clone <YOUR_REPOSITORY_URL>
+cd ticket_management_system
+```
+
+Create a virtual environment:
+
+```bash
+python -m venv .venv
+```
+
+Activate it on Windows:
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+Install dependencies:
+
+```bash
+pip install -r requirements.txt
+```
+
+## Environment Configuration
+
+Set the required JWT secret key.
+
+PowerShell:
+
+```powershell
+$env:JWT_SECRET_KEY = python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+## Run the Application
+
+Create an administrator:
+
+```bash
+python -m scripts.create_admin
+```
+
+Start the API:
+
+```bash
+uvicorn api.main:app --reload
+```
+
+API documentation:
+
+http://127.0.0.1:8000/docs
+
+## Run Tests
+
+```bash
+pytest -q
+```
+
+## Security
+
+- Passwords are hashed using Argon2id.
+- Authentication uses JWT.
+- Access is controlled through role-based and ownership-based authorization.
+- Database files and environment secrets are excluded from Git.
+
+## Project Status
+
+Core backend and authentication implementation completed.
+
+## License
+
+This project is available for educational and portfolio purposes.
