@@ -1,0 +1,11 @@
+{
+  "storage": {
+    "file_path": "data/novastore.db"
+  },
+  "logging": {
+    "file_path": "logs/novastore.log",
+    "level": "INFO",
+    "max_bytes": 1048576,
+    "backup_count": 3
+  }
+}

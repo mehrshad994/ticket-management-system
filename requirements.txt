@@ -1,0 +1,21 @@
+# - Full name: NovaStore Admin
+# - Email: admin@novastore.com
+# 123456789123456789
+# - Password: یک رمز قوی حداقل ۱۲ کاراکتری که خودت انتخاب می‌کنی.
+
+# python -m pip install -r requirements.txt
+
+fastapi
+uvicorn[standard]
+argon2-cffi
+PyJWT
+
+
+
+
+
+
+
+
+
+

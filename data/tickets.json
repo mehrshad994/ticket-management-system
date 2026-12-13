@@ -1,0 +1,33 @@
+[
+    {
+        "ticket_id": 1001,
+        "customer": {
+            "customer_id": 101,
+            "full_name": "Ali",
+            "email": "ali@example.com"
+        },
+        "subject": "Payment Problem",
+        "description": "Payment was deducted but order was not registered.",
+        "priority": "High",
+        "status": "In Progress",
+        "assigned_agent": {
+            "agent_id": 201,
+            "full_name": "Sara",
+            "email": "sara@novastore.com",
+            "department": "Technical Support"
+        }
+    },
+    {
+        "ticket_id": 1002,
+        "customer": {
+            "customer_id": 102,
+            "full_name": "Reza",
+            "email": "reza@example.com"
+        },
+        "subject": "Order Delay",
+        "description": "My order has not arrived yet.",
+        "priority": "Medium",
+        "status": "Closed",
+        "assigned_agent": null
+    }
+]

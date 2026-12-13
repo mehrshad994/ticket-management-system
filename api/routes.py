@@ -1,0 +1,408 @@
+
+from typing import Literal
+
+from fastapi import (
+    APIRouter,
+    Request,
+    Query,
+    status,
+    Depends,
+    HTTPException
+)
+
+from api.dependencies import (
+    get_current_user,
+    require_roles
+)
+
+from models.user import User
+from models.enums import (
+    UserRole,
+    TicketStatus,
+    TicketPriority
+)
+
+from api.schemas import (
+    TicketCreate,
+    TicketResponse,
+    TicketListResponse,
+    TicketStatusUpdate,
+    TicketPriorityUpdate,
+    SupportAgentAssign
+)
+
+
+router = APIRouter(
+    prefix="/tickets",
+    tags=["Tickets"],
+    dependencies=[
+        Depends(get_current_user)
+    ]
+)
+
+
+# --------------------------------------------------
+# HELPER FUNCTIONS
+# --------------------------------------------------
+
+def get_manager(request: Request):
+    return request.app.state.manager
+
+
+def get_user_repository(request: Request):
+    return request.app.state.user_repository
+
+
+def serialize_ticket(ticket):
+    return ticket.get_details()
+
+
+def get_accessible_ticket(
+    manager,
+    ticket_id: int,
+    current_user: User
+):
+    ticket = manager.get_ticket(ticket_id)
+
+    if ticket is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Ticket not found."
+        )
+
+    if current_user.role == UserRole.ADMIN:
+        return ticket
+
+    if current_user.role == UserRole.AGENT:
+        if (
+            ticket.assigned_agent is not None
+            and ticket.assigned_agent.agent_id == current_user.agent_id
+        ):
+            return ticket
+
+    elif current_user.role == UserRole.CUSTOMER:
+        if ticket.customer.customer_id == current_user.customer_id:
+            return ticket
+
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="Ticket not found."
+    )
+
+
+# --------------------------------------------------
+# CREATE TICKET
+# --------------------------------------------------
+
+@router.post(
+    "/",
+    response_model=TicketResponse,
+    status_code=status.HTTP_201_CREATED
+)
+def create_ticket(
+    ticket_data: TicketCreate,
+    request: Request,
+    current_user: User = Depends(get_current_user)
+):
+
+    manager = get_manager(request)
+
+    # Determine which customer the ticket belongs to.
+    if current_user.role == UserRole.CUSTOMER:
+
+        if (
+            ticket_data.customer_id is not None
+            and ticket_data.customer_id != current_user.customer_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only create tickets for your own account."
+            )
+
+        customer_id = current_user.customer_id
+
+    else:
+
+        if ticket_data.customer_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="customer_id is required."
+            )
+
+        customer_id = ticket_data.customer_id
+
+    # Load the actual customer identity from the database.
+    customer = manager.get_customer(customer_id)
+
+    if customer is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Customer profile not found."
+        )
+
+    ticket = manager.create_ticket(
+        ticket_id=ticket_data.ticket_id,
+        customer=customer,
+        subject=ticket_data.subject,
+        description=ticket_data.description,
+        priority=ticket_data.priority
+    )
+
+    return serialize_ticket(ticket)
+
+
+# --------------------------------------------------
+# GET ALL TICKETS
+# --------------------------------------------------
+
+@router.get(
+    "/",
+    response_model=TicketListResponse
+)
+def get_all_tickets(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    ticket_status: TicketStatus | None = None,
+    priority: TicketPriority | None = None,
+    keyword: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=100
+    ),
+    page: int = Query(
+        default=1,
+        ge=1
+    ),
+    page_size: int = Query(
+        default=10,
+        ge=1,
+        le=100
+    ),
+    sort_by: Literal[
+        "ticket_id",
+        "priority",
+        "status"
+    ] = "ticket_id",
+    sort_order: Literal[
+        "asc",
+        "desc"
+    ] = "asc"
+):
+
+    manager = get_manager(request)
+
+    customer_id = None
+    assigned_agent_id = None
+
+    if current_user.role == UserRole.CUSTOMER:
+        customer_id = current_user.customer_id
+
+    elif current_user.role == UserRole.AGENT:
+        assigned_agent_id = current_user.agent_id
+
+    result = manager.get_ticket_page(
+        ticket_status=ticket_status,
+        priority=priority,
+        keyword=keyword,
+        page=page,
+        page_size=page_size,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        customer_id=customer_id,
+        assigned_agent_id=assigned_agent_id
+    )
+
+    return {
+        "items": [
+            serialize_ticket(ticket)
+            for ticket in result["items"]
+        ],
+        "total": result["total"],
+        "page": result["page"],
+        "page_size": result["page_size"],
+        "total_pages": result["total_pages"]
+    }
+
+
+# --------------------------------------------------
+# GET TICKET BY ID
+# --------------------------------------------------
+
+@router.get(
+    "/{ticket_id}",
+    response_model=TicketResponse
+)
+def get_ticket(
+    ticket_id: int,
+    request: Request,
+    current_user: User = Depends(get_current_user)
+):
+
+    manager = get_manager(request)
+
+    ticket = get_accessible_ticket(
+        manager,
+        ticket_id,
+        current_user
+    )
+
+    return serialize_ticket(ticket)
+
+
+# --------------------------------------------------
+# UPDATE TICKET STATUS
+# --------------------------------------------------
+
+@router.patch(
+    "/{ticket_id}/status",
+    response_model=TicketResponse
+)
+def update_ticket_status(
+    ticket_id: int,
+    data: TicketStatusUpdate,
+    request: Request,
+    current_user: User = Depends(
+        require_roles(
+            UserRole.ADMIN,
+            UserRole.AGENT
+        )
+    )
+):
+
+    manager = get_manager(request)
+
+    get_accessible_ticket(
+        manager,
+        ticket_id,
+        current_user
+    )
+
+    ticket = manager.update_ticket_status(
+        ticket_id,
+        data.status
+    )
+
+    return serialize_ticket(ticket)
+
+
+# --------------------------------------------------
+# UPDATE TICKET PRIORITY
+# --------------------------------------------------
+
+@router.patch(
+    "/{ticket_id}/priority",
+    response_model=TicketResponse
+)
+def update_ticket_priority(
+    ticket_id: int,
+    data: TicketPriorityUpdate,
+    request: Request,
+    current_user: User = Depends(
+        require_roles(
+            UserRole.ADMIN,
+            UserRole.AGENT
+        )
+    )
+):
+
+    manager = get_manager(request)
+
+    get_accessible_ticket(
+        manager,
+        ticket_id,
+        current_user
+    )
+
+    ticket = manager.change_ticket_priority(
+        ticket_id,
+        data.priority
+    )
+
+    return serialize_ticket(ticket)
+
+
+# --------------------------------------------------
+# ASSIGN SUPPORT AGENT
+# --------------------------------------------------
+
+@router.put(
+    "/{ticket_id}/agent",
+    response_model=TicketResponse
+)
+def assign_support_agent(
+    ticket_id: int,
+    agent_data: SupportAgentAssign,
+    request: Request,
+    current_user: User = Depends(
+        require_roles(UserRole.ADMIN)
+    )
+):
+
+    manager = get_manager(request)
+    user_repository = get_user_repository(request)
+
+    ticket = manager.get_ticket(ticket_id)
+
+    if ticket is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Ticket not found."
+        )
+
+    # Load the support agent profile from the database.
+    agent = manager.get_support_agent(
+        agent_data.agent_id
+    )
+
+    if agent is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Support agent profile not found."
+        )
+
+    # Verify that this agent has a registered user account.
+    agent_user = user_repository.get_by_agent_id(
+        agent_data.agent_id
+    )
+
+    if agent_user is None or not agent_user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Active agent account not found."
+        )
+
+    if agent_user.role != UserRole.AGENT:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Active agent account not found."
+        )
+
+    ticket = manager.assign_agent(
+        ticket_id,
+        agent
+    )
+
+    return serialize_ticket(ticket)
+
+
+# --------------------------------------------------
+# DELETE TICKET
+# --------------------------------------------------
+
+@router.delete(
+    "/{ticket_id}",
+    status_code=status.HTTP_204_NO_CONTENT
+)
+def delete_ticket(
+    ticket_id: int,
+    request: Request,
+    current_user: User = Depends(
+        require_roles(UserRole.ADMIN)
+    )
+):
+
+    manager = get_manager(request)
+
+    manager.delete_ticket(ticket_id)
+
+    return None

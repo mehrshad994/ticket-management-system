@@ -1,0 +1,249 @@
+import logging
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from config.settings import load_settings
+from utils.logger import setup_logger
+
+from services.ticket_manager import TicketManager
+from services.password_service import PasswordService
+from services.authentication_service import AuthenticationService
+
+from storage.sqlite_storage import SQLiteStorage
+from storage.sqlite_user_repository import SQLiteUserRepository
+
+from api.routes import router as ticket_router
+from api.auth_routes import router as auth_router
+
+from utils.exceptions import (
+    TicketNotFoundError,
+    DuplicateTicketError,
+    InvalidInputError,
+    InvalidObjectTypeError,
+    InvalidTicketOperationError,
+    AuthenticationError
+)
+
+
+logger = logging.getLogger("novastore")
+
+
+# --------------------------------------------------
+# APPLICATION LIFESPAN
+# --------------------------------------------------
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+
+    settings = load_settings()
+
+    setup_logger(settings["logging"])
+
+    logger.info("API application starting")
+
+    storage = SQLiteStorage(
+        file_path=settings["storage"]["file_path"]
+    )
+
+    manager = TicketManager(
+        repository=storage
+    )
+
+    user_repository = SQLiteUserRepository(
+        file_path=settings["storage"]["file_path"]
+    )
+
+    password_service = PasswordService()
+
+    authentication_service = AuthenticationService(
+        user_repository=user_repository,
+        password_service=password_service,
+        secret_key=settings["auth"]["secret_key"],
+        expires_minutes=settings["auth"][
+            "access_token_expire_minutes"
+        ],
+        issuer=settings["auth"]["issuer"]
+    )
+
+    app.state.storage = storage
+    app.state.manager = manager
+
+    app.state.user_repository = user_repository
+    app.state.password_service = password_service
+    app.state.authentication_service = authentication_service
+
+    logger.info(
+        "API started with %s ticket(s)",
+        manager.get_ticket_count()
+    )
+
+    yield
+
+    logger.info("API application stopped")
+
+
+# --------------------------------------------------
+# FASTAPI APPLICATION
+# --------------------------------------------------
+
+app = FastAPI(
+    title="NovaStore Support API",
+    description=(
+        "Backend API for managing customer support tickets."
+    ),
+    version="1.0.0",
+    lifespan=lifespan
+)
+
+
+# --------------------------------------------------
+# ROUTERS
+# --------------------------------------------------
+
+app.include_router(auth_router)
+app.include_router(ticket_router)
+
+
+# --------------------------------------------------
+# EXCEPTION HANDLERS
+# --------------------------------------------------
+
+@app.exception_handler(TicketNotFoundError)
+async def ticket_not_found_handler(
+    request: Request,
+    error: TicketNotFoundError
+):
+
+    logger.warning(
+        "Ticket not found: %s",
+        error
+    )
+
+    return JSONResponse(
+        status_code=404,
+        content={
+            "error": "Ticket Not Found",
+            "message": str(error)
+        }
+    )
+
+
+@app.exception_handler(DuplicateTicketError)
+async def duplicate_ticket_handler(
+    request: Request,
+    error: DuplicateTicketError
+):
+
+    logger.warning(
+        "Duplicate ticket: %s",
+        error
+    )
+
+    return JSONResponse(
+        status_code=409,
+        content={
+            "error": "Duplicate Ticket",
+            "message": str(error)
+        }
+    )
+
+
+@app.exception_handler(InvalidTicketOperationError)
+async def invalid_operation_handler(
+    request: Request,
+    error: InvalidTicketOperationError
+):
+
+    logger.warning(
+        "Invalid ticket operation: %s",
+        error
+    )
+
+    return JSONResponse(
+        status_code=400,
+        content={
+            "error": "Invalid Operation",
+            "message": str(error)
+        }
+    )
+
+
+@app.exception_handler(InvalidInputError)
+async def invalid_input_handler(
+    request: Request,
+    error: InvalidInputError
+):
+
+    logger.warning(
+        "Invalid input: %s",
+        error
+    )
+
+    return JSONResponse(
+        status_code=400,
+        content={
+            "error": "Invalid Input",
+            "message": str(error)
+        }
+    )
+
+
+@app.exception_handler(InvalidObjectTypeError)
+async def invalid_object_type_handler(
+    request: Request,
+    error: InvalidObjectTypeError
+):
+
+    logger.warning(
+        "Invalid object type: %s",
+        error
+    )
+
+    return JSONResponse(
+        status_code=400,
+        content={
+            "error": "Invalid Object Type",
+            "message": str(error)
+        }
+    )
+
+
+@app.exception_handler(AuthenticationError)
+async def authentication_error_handler(
+    request: Request,
+    error: AuthenticationError
+):
+
+    logger.warning(
+        "Authentication failed"
+    )
+
+    return JSONResponse(
+        status_code=401,
+        content={
+            "error": "Authentication Failed",
+            "message": str(error)
+        },
+        headers={
+            "WWW-Authenticate": "Bearer"
+        }
+    )
+
+
+# --------------------------------------------------
+# HEALTH CHECK
+# --------------------------------------------------
+
+@app.get(
+    "/health",
+    tags=["System"]
+)
+def health_check():
+
+    return {
+        "status": "healthy",
+        "application": "NovaStore Support API"
+    }
