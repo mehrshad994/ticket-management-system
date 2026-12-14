@@ -65,7 +65,7 @@ function navItems() {
     ? [["overview", "◫", "My tickets"], ["create", "＋", "Submit a ticket"]]
     : role() === "Agent"
       ? [["overview", "▤", "My queue"], ["create", "＋", "Create ticket"]]
-      : [["overview", "◫", "All tickets"], ["create", "＋", "Create ticket"]];
+      : [["overview", "◫", "All tickets"], ["create", "＋", "Create ticket"], ["ai", "✦", "AI insights"]];
   $("navigation").innerHTML = items.map(([id, ic, label]) =>
     `<button class="nav-item ${S.view === id ? "active" : ""}" data-view="${id}"><span>${ic}</span>${label}</button>`
   ).join("");
@@ -76,18 +76,21 @@ function setView(view) {
   S.page = 1;
   navItems();
   const customer = role() === "Customer";
-  $("pageCrumb").textContent = view === "create" ? "New ticket" : customer ? "My tickets" : role() === "Agent" ? "My queue" : "All tickets";
-  $("pageTitle").textContent = view === "create" ? "Submit a ticket" : customer ? "My tickets" : role() === "Agent" ? "Agent workspace" : "Support overview";
-  $("pageDescription").textContent = view === "create" ? "Create a request and our team will follow up." : customer ? "Track the progress of your support requests." : role() === "Agent" ? "Review and resolve tickets assigned to you." : "Monitor requests and coordinate your support team.";
+  const aiView = view === "ai";
+  $("pageCrumb").textContent = aiView ? "AI insights" : view === "create" ? "New ticket" : customer ? "My tickets" : role() === "Agent" ? "My queue" : "All tickets";
+  $("pageTitle").textContent = aiView ? "AI insights" : view === "create" ? "Submit a ticket" : customer ? "My tickets" : role() === "Agent" ? "Agent workspace" : "Support overview";
+  $("pageDescription").textContent = aiView ? "Audit every AI operation: model, tokens, latency and failures." : view === "create" ? "Create a request and our team will follow up." : customer ? "Track the progress of your support requests." : role() === "Agent" ? "Review and resolve tickets assigned to you." : "Monitor requests and coordinate your support team.";
   $("sectionEyebrow").textContent = role().toUpperCase() + " WORKSPACE";
-  $("ticketSection").classList.toggle("hidden", view === "create");
+  $("ticketSection").classList.toggle("hidden", view === "create" || aiView);
   $("createSection").classList.toggle("hidden", view !== "create");
-  $("newTicketBtn").classList.toggle("hidden", view === "create" || role() === "Agent");
-  $("stats").classList.toggle("hidden", view === "create" || customer);
+  $("aiSection").classList.toggle("hidden", !aiView);
+  $("newTicketBtn").classList.toggle("hidden", view === "create" || aiView || role() === "Agent");
+  $("stats").classList.toggle("hidden", view === "create" || customer || aiView);
   $("customerIdField").classList.toggle("hidden", !isStaff());
   $("listTitle").textContent = customer ? "Your requests" : role() === "Agent" ? "Assigned tickets" : "All support tickets";
   $("listSubtitle").textContent = customer ? "Your submitted support requests." : role() === "Agent" ? "Tickets assigned to your agent account." : "Review, assign, and manage customer requests.";
   if (view === "overview") loadTickets();
+  if (aiView) loadAiRuns();
 }
 
 function renderUser() {
@@ -141,6 +144,40 @@ async function loadTickets() {
     notice(e.message);
   }
 }
+async function loadAiRuns() {
+  $("aiRunRows").innerHTML = '<tr><td colspan="7" class="empty">Loading AI runs...</td></tr>';
+  $("aiStats").innerHTML = "";
+  try {
+    const [summary, runs] = await Promise.all([
+      request("/ai/runs/summary"),
+      request("/ai/runs?limit=50")
+    ]);
+    const cards = [
+      ["Total AI runs", summary.total_runs, "✦", "All operations"],
+      ["Errors", summary.total_errors, "⚠", "Failed model calls"],
+      ["Tokens in", summary.total_input_tokens, "↓", "Prompt tokens"],
+      ["Tokens out", summary.total_output_tokens, "↑", "Completion tokens"]
+    ];
+    $("aiStats").innerHTML = cards.map(([l, n, i, sub]) =>
+      `<article class="stat"><div class="stat-top">${l}<span class="stat-icon">${i}</span></div><strong>${Number(n || 0).toLocaleString()}</strong><small>${sub}</small></article>`
+    ).join("");
+    const rows = (runs.items || []).map(r => `
+      <tr>
+        <td>${esc((r.created_at || "").replace("T", " "))}</td>
+        <td>${esc(r.operation)}</td>
+        <td>${r.ticket_id ? `#${r.ticket_id}` : "—"}</td>
+        <td>${esc(r.model || "—")}</td>
+        <td>${r.success ? '<span class="pill status-resolved">OK</span>' : `<span class="pill priority-urgent" title="${esc(r.error || "")}">ERROR</span>`}</td>
+        <td>${r.input_tokens ?? "—"} / ${r.output_tokens ?? "—"}</td>
+        <td>${r.latency_ms}ms${r.steps ? ` · ${r.steps} steps · ${r.tool_calls || 0} tools` : ""}</td>
+      </tr>`).join("");
+    $("aiRunRows").innerHTML = rows ||
+      '<tr><td colspan="7" class="empty">No AI calls recorded yet.</td></tr>';
+  } catch (e) {
+    $("aiRunRows").innerHTML = `<tr><td colspan="7" class="empty">${esc(e.message)}</td></tr>`;
+  }
+}
+
 function renderTickets() {
   const c = { open: 0, progress: 0, resolved: 0, closed: 0 };
   S.tickets.forEach(t => {
@@ -323,7 +360,7 @@ $("registerForm").onsubmit = async e => {
 
 $("navigation").onclick = e => { const b = e.target.closest("[data-view]"); if (b) setView(b.dataset.view); };
 $("logoutBtn").onclick = logout;
-$("refreshBtn").onclick = loadTickets;
+$("refreshBtn").onclick = () => S.view === "ai" ? loadAiRuns() : loadTickets();
 $("newTicketBtn").onclick = () => setView("create");
 $("prev").onclick = () => { if (S.page > 1) { S.page--; loadTickets(); } };
 $("next").onclick = () => { if (S.page < S.pages) { S.page++; loadTickets(); } };
