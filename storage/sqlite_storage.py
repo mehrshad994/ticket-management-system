@@ -34,10 +34,19 @@ class SQLiteStorage(TicketRepository):
     def _connect(self):
 
         connection = sqlite3.connect(
-            self.file_path
+            self.file_path,
+            timeout=10
         )
 
         connection.row_factory = sqlite3.Row
+
+        connection.execute(
+            "PRAGMA journal_mode = WAL"
+        )
+
+        connection.execute(
+            "PRAGMA busy_timeout = 10000"
+        )
 
         connection.execute(
             "PRAGMA foreign_keys = ON"
@@ -602,7 +611,14 @@ class SQLiteStorage(TicketRepository):
                     WHEN 'Urgent' THEN 4
                 END
             """,
-            "status": "tickets.status"
+            "status": """
+                CASE tickets.status
+                    WHEN 'Open' THEN 1
+                    WHEN 'In Progress' THEN 2
+                    WHEN 'Resolved' THEN 3
+                    WHEN 'Closed' THEN 4
+                END
+            """
         }
 
         sort_column = sort_columns[sort_by]

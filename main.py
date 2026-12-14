@@ -415,7 +415,7 @@ def main():
 
             try:
                 if choice == "1":
-                    create_ticket(manager, storage)
+                    create_ticket(manager)
 
                 elif choice == "2":
                     display_all_tickets(manager)
@@ -430,16 +430,16 @@ def main():
                     filter_tickets(manager)
 
                 elif choice == "6":
-                    update_ticket_status(manager, storage)
+                    update_ticket_status(manager)
 
                 elif choice == "7":
-                    change_ticket_priority(manager, storage)
+                    change_ticket_priority(manager)
 
                 elif choice == "8":
-                    assign_support_agent(manager, storage)
+                    assign_support_agent(manager)
 
                 elif choice == "9":
-                    delete_ticket(manager, storage)
+                    delete_ticket(manager)
 
                 elif choice == "0":
                     logger.info("Application stopped")

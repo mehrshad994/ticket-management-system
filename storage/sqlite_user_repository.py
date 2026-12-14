@@ -33,10 +33,19 @@ class SQLiteUserRepository(UserRepository):
     def _connect(self):
 
         connection = sqlite3.connect(
-            self.file_path
+            self.file_path,
+            timeout=10
         )
 
         connection.row_factory = sqlite3.Row
+
+        connection.execute(
+            "PRAGMA journal_mode = WAL"
+        )
+
+        connection.execute(
+            "PRAGMA busy_timeout = 10000"
+        )
 
         connection.execute(
             "PRAGMA foreign_keys = ON"
@@ -137,6 +146,148 @@ class SQLiteUserRepository(UserRepository):
             raise InvalidObjectTypeError(
                 "Only User objects can be saved."
             )
+
+    def register_customer(self, full_name, email, password_hash):
+
+        full_name = full_name.strip()
+        email = email.strip()
+
+        if len(full_name) < 2:
+            raise ValueError("Full name must contain at least 2 characters.")
+
+        try:
+            with self._connect() as connection:
+
+                connection.execute("BEGIN IMMEDIATE")
+
+                # Check whether the email already belongs to a user.
+                existing_user = connection.execute(
+                    """
+                    SELECT user_id
+                    FROM users
+                    WHERE email = ? COLLATE NOCASE
+                    """,
+                    (email,)
+                ).fetchone()
+
+                if existing_user:
+                    raise DuplicateUserError(
+                        f"Email {email} is already registered."
+                    )
+
+                # Reuse an existing customer profile when possible.
+                customer_row = connection.execute(
+                    """
+                    SELECT customer_id
+                    FROM customers
+                    WHERE email = ? COLLATE NOCASE
+                    """,
+                    (email,)
+                ).fetchone()
+
+                if customer_row:
+
+                    customer_id = customer_row["customer_id"]
+
+                    linked_user = connection.execute(
+                        """
+                        SELECT user_id
+                        FROM users
+                        WHERE customer_id = ?
+                        AND role = ?
+                        """,
+                        (customer_id, UserRole.CUSTOMER.value)
+                    ).fetchone()
+
+                    if linked_user:
+                        raise DuplicateUserError(
+                            "This customer already has an account."
+                        )
+
+                    connection.execute(
+                        """
+                        UPDATE customers
+                        SET full_name = ?
+                        WHERE customer_id = ?
+                        """,
+                        (full_name, customer_id)
+                    )
+
+                else:
+
+                    customer_id = connection.execute(
+                        """
+                        SELECT COALESCE(MAX(customer_id), 0) + 1
+                        FROM customers
+                        """
+                    ).fetchone()[0]
+
+                    connection.execute(
+                        """
+                        INSERT INTO customers (
+                            customer_id,
+                            full_name,
+                            email
+                        )
+                        VALUES (?, ?, ?)
+                        """,
+                        (customer_id, full_name, email)
+                    )
+
+                # Generate a new user ID.
+                user_id = connection.execute(
+                    """
+                    SELECT COALESCE(MAX(user_id), 0) + 1
+                    FROM users
+                    """
+                ).fetchone()[0]
+
+                user = User(
+                    user_id=user_id,
+                    full_name=full_name,
+                    email=email,
+                    password_hash=password_hash,
+                    role=UserRole.CUSTOMER,
+                    customer_id=customer_id
+                )
+
+                # Create the customer account.
+                connection.execute(
+                    """
+                    INSERT INTO users (
+                        user_id,
+                        full_name,
+                        email,
+                        password_hash,
+                        role,
+                        is_active,
+                        customer_id,
+                        agent_id
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user.user_id,
+                        user.full_name,
+                        user.email,
+                        user.password_hash,
+                        user.role.value,
+                        int(user.is_active),
+                        user.customer_id,
+                        None
+                    )
+                )
+
+        except sqlite3.IntegrityError as error:
+
+            if "email" in str(error).lower():
+                raise DuplicateUserError(
+                    f"Email {email} is already registered."
+                ) from error
+
+            raise
+
+        return user
 
     def _row_to_user(self, row):
 

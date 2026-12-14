@@ -16,4 +16,10 @@ RUN mkdir -p /app/data /app/logs
 
 EXPOSE 8000
 
+# JWT_SECRET_KEY is intentionally not baked into the image.
+# Provide it at runtime (must be at least 32 bytes):
+#
+#   docker run -e JWT_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')" \
+#       -p 8000:8000 novastore-api
+
 CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]

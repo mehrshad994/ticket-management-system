@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#071329"><title>NovaStore | Support OS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <div class="space-bg"><i></i><i></i><i></i></div>
+  <section id="loginView" class="login-layout">
+    <div class="login-brand"><div class="logo">N</div><span>NOVASTORE <b>SUPPORT OS</b></span></div>
+    <div class="login-content">
+      <div class="eyebrow">CUSTOMER EXPERIENCE PLATFORM</div><h1>Support that<br><span>moves forward.</span></h1>
+      <p class="sub">One workspace for customers, agents, and administrators.</p>
+      <div class="auth-switch" role="tablist" aria-label="Authentication">
+        <button id="showSignIn" class="auth-tab active" type="button">Sign in</button>
+        <button id="showSignUp" class="auth-tab" type="button">Create account</button>
+      </div>
+      <form id="loginForm" class="glass login-card auth-card">
+        <h2>Welcome back</h2><p class="muted">Access your NovaStore workspace.</p>
+        <label>Email address<input id="loginEmail" type="email" placeholder="you@company.com" autocomplete="username" required></label>
+        <label>Password<input id="loginPassword" type="password" placeholder="Your password" autocomplete="current-password" required></label>
+        <p id="loginError" class="error"></p><button class="primary wide" type="submit">Continue <span>↗</span></button>
+      </form>
+      <form id="registerForm" class="glass login-card auth-card hidden">
+        <h2>Create your account</h2><p class="muted">Join NovaStore as a customer.</p>
+        <label>Full name<input id="registerName" type="text" minlength="2" maxlength="100" placeholder="Your full name" autocomplete="name" required></label>
+        <label>Email address<input id="registerEmail" type="email" maxlength="255" placeholder="you@example.com" autocomplete="email" required></label>
+        <label>Password<input id="registerPassword" type="password" minlength="8" maxlength="128" placeholder="At least 8 characters" autocomplete="new-password" required></label>
+        <p id="registerError" class="error"></p><button class="primary wide" type="submit">Create account <span>↗</span></button>
+      </form>
+      <div class="login-note">SECURE WORKSPACE <span>•</span> ROLE-BASED ACCESS</div>
+    </div>
+    <div class="login-art"><div class="planet"></div><div class="orbit orbit-a"></div><div class="orbit orbit-b"></div><div class="art-caption"><b>Every ticket has a path.</b><span>From first message to resolution.</span></div></div>
+  </section>
+
+  <div id="appView" class="app hidden">
+    <aside class="sidebar">
+      <div class="brand"><div class="logo">N</div><div>NOVASTORE<small>SUPPORT OS</small></div></div>
+      <div class="workspace">WORKSPACE</div>
+      <nav id="navigation"></nav>
+      <div class="side-bottom"><div class="online"><i></i> API CONNECTION</div><button id="logoutBtn" class="logout">↪ <span>Sign out</span></button></div>
+    </aside>
+    <main class="main">
+      <header class="topbar"><div class="crumb">NovaStore <span>/</span> <b id="pageCrumb">Overview</b></div><div class="profile"><div class="profile-copy"><b id="userName">User</b><small id="userRole">Role</small></div><div class="avatar" id="avatar">U</div></div></header>
+      <div class="content">
+        <div class="welcome"><div><div class="eyebrow" id="sectionEyebrow">YOUR WORKSPACE</div><h1 id="pageTitle">Overview</h1><p id="pageDescription" class="sub">A clear view of your support activity.</p></div><button id="refreshBtn" class="secondary">↻ <span>Refresh</span></button></div>
+        <div id="stats" class="stats"></div>
+        <section id="ticketSection" class="panel">
+          <div class="panel-head"><div><h2 id="listTitle">Tickets</h2><p id="listSubtitle">Browse and manage support requests.</p></div><button id="newTicketBtn" class="primary hidden">＋ New ticket</button></div>
+          <div class="filters"><div class="search">⌕ <input id="search" placeholder="Search tickets..." aria-label="Search tickets"></div><select id="statusFilter"><option value="">All statuses</option><option>Open</option><option>In Progress</option><option>Resolved</option><option>Closed</option></select><select id="priorityFilter"><option value="">All priorities</option><option>Low</option><option>Medium</option><option>High</option><option>Urgent</option></select></div>
+          <div id="notice" class="notice hidden"></div>
+          <div class="table-scroll"><table><thead><tr><th>REQUEST</th><th>CUSTOMER</th><th>PRIORITY</th><th>STATUS</th><th>ASSIGNED TO</th><th></th></tr></thead><tbody id="ticketRows"><tr><td colspan="6" class="empty">Loading tickets...</td></tr></tbody></table></div>
+          <div class="pagination"><span id="pageInfo">Page 1</span><div><button id="prev" class="secondary" disabled>← Previous</button><button id="next" class="secondary" disabled>Next →</button></div></div>
+        </section>
+        <section id="createSection" class="panel hidden">
+          <div class="panel-head"><div><h2>Create a support ticket</h2><p>Tell us what happened. Our team will take it from here.</p></div></div>
+          <form id="createForm" class="create-form">
+            <label>Ticket ID <input id="createId" type="number" min="1" required placeholder="Enter a unique ticket ID"></label>
+            <label id="customerIdField" class="hidden">Customer ID <input id="createCustomerId" type="number" min="1" placeholder="Existing customer ID"></label>
+            <label>Subject <input id="createSubject" maxlength="200" required placeholder="Briefly describe your issue"></label>
+            <label class="full">Description <textarea id="createDescription" rows="5" required placeholder="Add the details that will help us resolve your request..."></textarea></label>
+            <label>Priority <select id="createPriority"><option>Low</option><option selected>Medium</option><option>High</option><option>Urgent</option></select></label>
+            <div class="full form-end"><p id="createError" class="error"></p><button class="primary" type="submit">Submit ticket ↗</button></div>
+          </form>
+        </section>
+        <footer>NovaStore Support OS <span>•</span> Live API workspace</footer>
+      </div>
+    </main>
+  </div>
+
+  <div id="ticketModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="backdrop" data-close></div><section class="dialog">
+      <div class="dialog-head"><div><div class="eyebrow">REQUEST DETAILS</div><h2 id="modalTitle">Ticket</h2></div><button class="close" data-close>×</button></div>
+      <div id="details" class="details"></div><div id="actions" class="actions"></div>
+    </section>
+  </div>
+  <script src="/static/js/app.js"></script>
+</body></html>

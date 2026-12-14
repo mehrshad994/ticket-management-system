@@ -1,0 +1,290 @@
+const API = "";
+const PAGE_SIZE = 10;
+const S = {
+  token: sessionStorage.getItem("novastore_token"),
+  user: null,
+  page: 1,
+  pages: 1,
+  total: 0,
+  tickets: [],
+  active: null,
+  timer: null,
+  view: "overview"
+};
+const $ = id => document.getElementById(id);
+const role = () => S.user?.role || "";
+const isStaff = () => ["Admin", "Agent"].includes(role());
+const headers = extra => ({ ...extra, ...(S.token ? { Authorization: `Bearer ${S.token}` } : {}) });
+
+async function request(path, opts = {}) {
+  const h = headers(opts.headers || {});
+  if (opts.body) h["Content-Type"] = "application/json";
+  const r = await fetch(API + path, { ...opts, headers: h });
+  if (r.status === 401) {
+    logout();
+    throw Error("Session expired. Please sign in again.");
+  }
+  if (r.status === 204) return null;
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw Error(d.detail || d.message || "Request failed.");
+  return d;
+}
+
+function esc(v) {
+  return String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function slug(v) { return String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""); }
+function pill(v, t) { return `<span class="pill ${t}-${slug(v)}">${esc(v || "—")}</span>`; }
+function notice(msg, type = "error") { $("notice").textContent = msg; $("notice").className = `notice ${type}`; }
+function clearNotice() { $("notice").classList.add("hidden"); }
+
+function setAuthMode(mode) {
+  const signup = mode === "signup";
+  document.body.classList.toggle("deep-galaxy", signup);
+  $("loginForm").classList.toggle("hidden", signup);
+  $("registerForm").classList.toggle("hidden", !signup);
+  $("showSignIn").classList.toggle("active", !signup);
+  $("showSignUp").classList.toggle("active", signup);
+  $("loginError").textContent = "";
+  $("registerError").textContent = "";
+}
+function showLogin() {
+  $("loginView").classList.remove("hidden");
+  $("appView").classList.add("hidden");
+  setAuthMode("signin");
+}
+function logout() {
+  sessionStorage.removeItem("novastore_token");
+  S.token = null;
+  S.user = null;
+  showLogin();
+}
+
+function navItems() {
+  const items = role() === "Customer"
+    ? [["overview", "◫", "My tickets"], ["create", "＋", "Submit a ticket"]]
+    : role() === "Agent"
+      ? [["overview", "▤", "My queue"], ["create", "＋", "Create ticket"]]
+      : [["overview", "◫", "All tickets"], ["create", "＋", "Create ticket"]];
+  $("navigation").innerHTML = items.map(([id, ic, label]) =>
+    `<button class="nav-item ${S.view === id ? "active" : ""}" data-view="${id}"><span>${ic}</span>${label}</button>`
+  ).join("");
+}
+
+function setView(view) {
+  S.view = view;
+  S.page = 1;
+  navItems();
+  const customer = role() === "Customer";
+  $("pageCrumb").textContent = view === "create" ? "New ticket" : customer ? "My tickets" : role() === "Agent" ? "My queue" : "All tickets";
+  $("pageTitle").textContent = view === "create" ? "Submit a ticket" : customer ? "My tickets" : role() === "Agent" ? "Agent workspace" : "Support overview";
+  $("pageDescription").textContent = view === "create" ? "Create a request and our team will follow up." : customer ? "Track the progress of your support requests." : role() === "Agent" ? "Review and resolve tickets assigned to you." : "Monitor requests and coordinate your support team.";
+  $("sectionEyebrow").textContent = role().toUpperCase() + " WORKSPACE";
+  $("ticketSection").classList.toggle("hidden", view === "create");
+  $("createSection").classList.toggle("hidden", view !== "create");
+  $("newTicketBtn").classList.toggle("hidden", view === "create" || role() === "Agent");
+  $("stats").classList.toggle("hidden", view === "create" || customer);
+  $("customerIdField").classList.toggle("hidden", !isStaff());
+  $("listTitle").textContent = customer ? "Your requests" : role() === "Agent" ? "Assigned tickets" : "All support tickets";
+  $("listSubtitle").textContent = customer ? "Your submitted support requests." : role() === "Agent" ? "Tickets assigned to your agent account." : "Review, assign, and manage customer requests.";
+  if (view === "overview") loadTickets();
+}
+
+function renderUser() {
+  const name = S.user.full_name || S.user.email || "User";
+  $("userName").textContent = name;
+  $("userRole").textContent = role();
+  $("avatar").textContent = name[0].toUpperCase();
+  navItems();
+}
+
+async function activateSession(token) {
+  S.token = token;
+  sessionStorage.setItem("novastore_token", token);
+  S.user = await request("/auth/me");
+  $("loginView").classList.add("hidden");
+  $("appView").classList.remove("hidden");
+  renderUser();
+  setView("overview");
+}
+async function login(email, password) {
+  const r = await fetch("/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password })
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw Error(d.detail || d.message || "Sign in failed.");
+  await activateSession(d.access_token);
+}
+
+function query() {
+  const p = new URLSearchParams({ page: String(S.page), page_size: String(PAGE_SIZE), sort_by: "ticket_id", sort_order: "desc" });
+  if ($("search").value.trim()) p.set("keyword", $("search").value.trim());
+  if ($("statusFilter").value) p.set("ticket_status", $("statusFilter").value);
+  if ($("priorityFilter").value) p.set("priority", $("priorityFilter").value);
+  return p.toString();
+}
+async function loadTickets() {
+  if (S.view !== "overview") return;
+  clearNotice();
+  $("ticketRows").innerHTML = '<tr><td colspan="6" class="empty">Loading requests...</td></tr>';
+  try {
+    const d = await request(`/tickets/?${query()}`);
+    S.tickets = d.items || [];
+    S.total = d.total || 0;
+    S.page = d.page || 1;
+    S.pages = Math.max(1, d.total_pages || 1);
+    renderTickets();
+  } catch (e) {
+    $("ticketRows").innerHTML = `<tr><td colspan="6" class="empty">${esc(e.message)}</td></tr>`;
+    notice(e.message);
+  }
+}
+function renderTickets() {
+  const c = { open: 0, progress: 0, resolved: 0, closed: 0 };
+  S.tickets.forEach(t => {
+    if (t.status === "Open") c.open++;
+    if (t.status === "In Progress") c.progress++;
+    if (t.status === "Resolved") c.resolved++;
+    if (t.status === "Closed") c.closed++;
+  });
+  $("stats").innerHTML = [["Total tickets", S.total, "◫"], ["Open", c.open, "◷"], ["In progress", c.progress, "↗"], ["Resolved", c.resolved, "✓"]]
+    .map(([l, n, i]) => `<article class="stat"><div class="stat-top">${l}<span class="stat-icon">${i}</span></div><strong>${n}</strong><small>${l === "Total tickets" ? "Across all matching requests" : "On this page"}</small></article>`).join("");
+  $("pageInfo").textContent = `Page ${S.page} of ${S.pages} · ${S.total} tickets`;
+  $("prev").disabled = S.page <= 1;
+  $("next").disabled = S.page >= S.pages;
+  if (!S.tickets.length) {
+    $("ticketRows").innerHTML = '<tr><td colspan="6" class="empty">No requests found for these filters.</td></tr>';
+    return;
+  }
+  $("ticketRows").innerHTML = S.tickets.map(t => `<tr data-id="${Number(t.ticket_id)}"><td><span class="id">#${Number(t.ticket_id)}</span><div class="subject">${esc(t.subject)}</div></td><td>${esc(t.customer?.full_name || "—")}<div class="minor">${esc(t.customer?.email || "")}</div></td><td>${pill(t.priority, "priority")}</td><td>${pill(t.status, "status")}</td><td>${esc(t.assigned_agent?.full_name || "Unassigned")}</td><td>›</td></tr>`).join("");
+}
+function detail(label, value, full = false) { return `<div class="detail ${full ? "full" : ""}"><label>${esc(label)}</label><p>${esc(value || "—")}</p></div>`; }
+async function openTicket(id) {
+  try {
+    const t = await request(`/tickets/${id}`);
+    S.active = t;
+    $("modalTitle").textContent = `Ticket #${t.ticket_id}`;
+    $("details").innerHTML = detail("Subject", t.subject) + detail("Customer", t.customer?.full_name) + detail("Email", t.customer?.email) + detail("Priority", t.priority) + detail("Status", t.status) + detail("Assigned agent", t.assigned_agent?.full_name || "Unassigned") + detail("Description", t.description, true);
+    renderActions(t);
+    $("ticketModal").classList.remove("hidden");
+  } catch (e) { notice(e.message); }
+}
+function renderActions(t) {
+  if (!isStaff()) { $("actions").innerHTML = '<p class="muted">You can view the current status of your request here.</p>'; return; }
+  if (t.status === "Closed") { $("actions").innerHTML = '<p class="muted">This ticket is closed and cannot be changed.</p>'; return; }
+  const statuses = ["Open", "In Progress", "Resolved", "Closed"];
+  const priorities = ["Low", "Medium", "High", "Urgent"];
+  let html = `<label>Status<select id="actionStatus">${statuses.map(x => `<option ${x === t.status ? "selected" : ""}>${x}</option>`).join("")}</select></label><label>Priority<select id="actionPriority">${priorities.map(x => `<option ${x === t.priority ? "selected" : ""}>${x}</option>`).join("")}</select></label><button id="saveChanges" class="primary">Save changes</button>`;
+  if (role() === "Admin") html += `<button id="assignAgent" class="secondary">Assign agent</button>`;
+  html += '<p id="actionMessage" class="action-message"></p>';
+  $("actions").innerHTML = html;
+  $("saveChanges").onclick = saveChanges;
+  if ($("assignAgent")) $("assignAgent").onclick = showAssign;
+}
+async function saveChanges() {
+  const t = S.active, b = $("saveChanges"), m = $("actionMessage");
+  b.disabled = true;
+  try {
+    const st = $("actionStatus").value, pr = $("actionPriority").value;
+    if (st !== t.status) await request(`/tickets/${t.ticket_id}/status`, { method: "PATCH", body: JSON.stringify({ status: st }) });
+    if (pr !== t.priority) await request(`/tickets/${t.ticket_id}/priority`, { method: "PATCH", body: JSON.stringify({ priority: pr }) });
+    $("ticketModal").classList.add("hidden");
+    await loadTickets();
+    notice("Ticket updated.", "success");
+  } catch (e) { m.textContent = e.message; b.disabled = false; }
+}
+function showAssign() {
+  $("actions").innerHTML = `<label>Agent ID<input id="agentId" type="number" min="1" placeholder="Existing agent ID" required></label><button id="confirmAssign" class="primary">Assign agent</button><p id="actionMessage" class="action-message"></p>`;
+  $("confirmAssign").onclick = async () => {
+    const agentId = Number($("agentId").value);
+    if (!Number.isInteger(agentId) || agentId < 1) { $("actionMessage").textContent = "Enter a valid agent ID."; return; }
+    try {
+      await request(`/tickets/${S.active.ticket_id}/agent`, { method: "PUT", body: JSON.stringify({ agent_id: agentId }) });
+      $("ticketModal").classList.add("hidden");
+      await loadTickets();
+      notice("Agent assigned.", "success");
+    } catch (e) { $("actionMessage").textContent = e.message; }
+  };
+}
+
+$("showSignIn").onclick = () => setAuthMode("signin");
+$("showSignUp").onclick = () => setAuthMode("signup");
+$("loginForm").onsubmit = async e => {
+  e.preventDefault();
+  $("loginError").textContent = "";
+  const b = e.submitter; b.disabled = true;
+  try { await login($("loginEmail").value.trim(), $("loginPassword").value); }
+  catch (err) { $("loginError").textContent = err.message; }
+  finally { b.disabled = false; }
+};
+$("registerForm").onsubmit = async e => {
+  e.preventDefault();
+  $("registerError").textContent = "";
+  const b = e.submitter; b.disabled = true;
+  try {
+    const data = await fetch("/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full_name: $("registerName").value.trim(), email: $("registerEmail").value.trim(), password: $("registerPassword").value })
+    });
+    const result = await data.json().catch(() => ({}));
+    if (!data.ok) throw Error(result.detail || result.message || "Registration failed.");
+    $("registerForm").reset();
+    setAuthMode("signin");
+    $("loginEmail").value = result.email || "";
+    $("loginError").textContent = "Account created. Sign in with your new credentials.";
+    $("loginError").classList.add("success-text");
+  } catch (err) { $("registerError").textContent = err.message; }
+  finally { b.disabled = false; }
+};
+
+$("navigation").onclick = e => { const b = e.target.closest("[data-view]"); if (b) setView(b.dataset.view); };
+$("logoutBtn").onclick = logout;
+$("refreshBtn").onclick = loadTickets;
+$("newTicketBtn").onclick = () => setView("create");
+$("prev").onclick = () => { if (S.page > 1) { S.page--; loadTickets(); } };
+$("next").onclick = () => { if (S.page < S.pages) { S.page++; loadTickets(); } };
+$("ticketRows").onclick = e => { const tr = e.target.closest("[data-id]"); if (tr) openTicket(tr.dataset.id); };
+$("statusFilter").onchange = () => { S.page = 1; loadTickets(); };
+$("priorityFilter").onchange = () => { S.page = 1; loadTickets(); };
+$("search").oninput = () => { clearTimeout(S.timer); S.timer = setTimeout(() => { S.page = 1; loadTickets(); }, 350); };
+$("ticketModal").onclick = e => { if (e.target.hasAttribute("data-close")) $("ticketModal").classList.add("hidden"); };
+document.onkeydown = e => { if (e.key === "Escape") $("ticketModal").classList.add("hidden"); };
+
+$("createForm").onsubmit = async e => {
+  e.preventDefault();
+  $("createError").textContent = "";
+  const body = {
+    ticket_id: Number($("createId").value),
+    subject: $("createSubject").value.trim(),
+    description: $("createDescription").value.trim(),
+    priority: $("createPriority").value
+  };
+  if (isStaff()) {
+    const customerId = Number($("createCustomerId").value);
+    if (!Number.isInteger(customerId) || customerId < 1) { $("createError").textContent = "Enter a valid existing Customer ID."; return; }
+    body.customer_id = customerId;
+  }
+  const b = e.submitter; b.disabled = true;
+  try {
+    await request("/tickets/", { method: "POST", body: JSON.stringify(body) });
+    $("createForm").reset();
+    notice("Ticket submitted successfully.", "success");
+    setView("overview");
+  } catch (err) { $("createError").textContent = err.message; }
+  finally { b.disabled = false; }
+};
+
+async function init() {
+  if (!S.token) return showLogin();
+  try {
+    S.user = await request("/auth/me");
+    $("loginView").classList.add("hidden");
+    $("appView").classList.remove("hidden");
+    renderUser();
+    setView("overview");
+  } catch { logout(); }
+}
+init();

@@ -363,6 +363,13 @@ class TicketManager:
             TicketPriority.URGENT: 4
         }
 
+        status_order = {
+            TicketStatus.OPEN: 1,
+            TicketStatus.IN_PROGRESS: 2,
+            TicketStatus.RESOLVED: 3,
+            TicketStatus.CLOSED: 4
+        }
+
         if sort_by == "ticket_id":
             def sort_key(ticket):
                 return ticket.ticket_id
@@ -373,7 +380,7 @@ class TicketManager:
 
         else:
             def sort_key(ticket):
-                return ticket.status.value
+                return status_order[ticket.status]
 
         tickets.sort(
             key=lambda ticket: (

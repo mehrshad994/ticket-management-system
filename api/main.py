@@ -4,7 +4,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from config.settings import load_settings
 from utils.logger import setup_logger
 
@@ -97,11 +99,24 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+BASE_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = BASE_DIR / "static"
 
+app.mount(
+    "/static",
+    StaticFiles(directory=STATIC_DIR),
+    name="static"
+)
+
+
+@app.get("/", include_in_schema=False)
+def serve_frontend():
+    return FileResponse(STATIC_DIR / "index.html")
 
 # --------------------------------------------------
 # ROUTERS
 # --------------------------------------------------
+
 
 app.include_router(auth_router)
 app.include_router(ticket_router)
