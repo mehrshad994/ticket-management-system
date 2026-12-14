@@ -541,14 +541,17 @@ def triage_ticket(
 ):
 
     manager = get_manager(request)
-    enforce_ai_rate_limit(request, current_user)
-    llm_client = require_llm_client(request)
 
+    # Authorization first: a caller who cannot see this
+    # ticket gets 404/403 regardless of AI availability.
     ticket = get_accessible_ticket(
         manager,
         ticket_id,
         current_user
     )
+
+    enforce_ai_rate_limit(request, current_user)
+    llm_client = require_llm_client(request)
 
     started_at = time.perf_counter()
 
@@ -623,14 +626,15 @@ def run_assistant(
 ):
 
     manager = get_manager(request)
-    enforce_ai_rate_limit(request, current_user)
-    llm_client = require_llm_client(request)
 
     ticket = get_accessible_ticket(
         manager,
         ticket_id,
         current_user
     )
+
+    enforce_ai_rate_limit(request, current_user)
+    llm_client = require_llm_client(request)
 
     context = json.dumps(
         ticket.get_details(),
@@ -707,15 +711,16 @@ def create_draft_reply(
 ):
 
     manager = get_manager(request)
-    enforce_ai_rate_limit(request, current_user)
-    llm_client = require_llm_client(request)
-    rag_index = require_rag_index(request)
 
     ticket = get_accessible_ticket(
         manager,
         ticket_id,
         current_user
     )
+
+    enforce_ai_rate_limit(request, current_user)
+    llm_client = require_llm_client(request)
+    rag_index = require_rag_index(request)
 
     started_at = time.perf_counter()
 

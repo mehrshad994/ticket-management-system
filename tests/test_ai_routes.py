@@ -22,35 +22,10 @@ from tests.test_api import (
 # HELPERS
 # --------------------------------------------------
 
-class FakeLLM:
-    """Stands in for the real model in API tests."""
-
-    model = "fake-model"
-
-    def __init__(self, responses):
-
-        self._responses = list(responses)
-        self.calls = []
-
-    def chat(self, messages, tools=None, **kwargs):
-
-        self.calls.append({
-            "messages": list(messages),
-            "tools": tools or [],
-            "kwargs": kwargs
-        })
-
-        if not self._responses:
-            raise AssertionError(
-                "FakeLLM ran out of scripted responses."
-            )
-
-        next_response = self._responses.pop(0)
-
-        if isinstance(next_response, Exception):
-            raise next_response
-
-        return next_response
+# FakeLLM lives in tests.test_api (shared with the default
+# client fixture); imported here so existing imports of
+# tests.test_ai_routes.FakeLLM keep working.
+from tests.test_api import FakeLLM  # noqa: E402
 
 
 TRIAGE_DECISION = {

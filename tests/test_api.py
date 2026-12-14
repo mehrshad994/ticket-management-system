@@ -23,6 +23,41 @@ TEST_EMAIL = "admin@novastore.com"
 TEST_PASSWORD = "SecurePassword123!"
 
 
+class FakeLLM:
+    """Stands in for the real model in API tests.
+
+    The client fixture installs one by default so the suite
+    never depends on a real API key being configured.
+    """
+
+    model = "fake-model"
+
+    def __init__(self, responses=None):
+
+        self._responses = list(responses or [])
+        self.calls = []
+
+    def chat(self, messages, tools=None, **kwargs):
+
+        self.calls.append({
+            "messages": list(messages),
+            "tools": tools or [],
+            "kwargs": kwargs
+        })
+
+        if not self._responses:
+            raise AssertionError(
+                "FakeLLM ran out of scripted responses."
+            )
+
+        next_response = self._responses.pop(0)
+
+        if isinstance(next_response, Exception):
+            raise next_response
+
+        return next_response
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
 
@@ -63,6 +98,11 @@ def client(tmp_path, monkeypatch):
     )
 
     with TestClient(api_main.app) as test_client:
+
+        # Default stand-in: the suite must pass with no
+        # .env and no API key (as in CI). Tests that need a
+        # model call install their own scripted responses.
+        test_client.app.state.llm_client = FakeLLM()
 
         password_service = test_client.app.state.password_service
 
