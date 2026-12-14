@@ -422,6 +422,48 @@ def test_retries_are_exhausted(
         )
 
 
+def test_daily_quota_fails_fast_without_retry(
+    monkeypatch
+):
+
+    monkeypatch.setattr(
+        client_module,
+        "RETRY_BACKOFF_SECONDS",
+        0
+    )
+
+    calls = []
+
+    def handler(request):
+
+        calls.append(request)
+
+        return httpx.Response(
+            status_code=429,
+            json={
+                "error": {
+                    "message": (
+                        "You exceeded your current quota. "
+                        "Please retry in 4h29m15s."
+                    )
+                }
+            }
+        )
+
+    client = build_client(
+        "openrouter",
+        httpx.MockTransport(handler)
+    )
+
+    with pytest.raises(LLMRequestError, match="quota"):
+        client.chat(
+            messages=[{"role": "user", "content": "hi"}]
+        )
+
+    # A daily quota must not be retried.
+    assert len(calls) == 1
+
+
 def test_ping_returns_metadata():
 
     def handler(request):

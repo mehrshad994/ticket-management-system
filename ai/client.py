@@ -745,6 +745,17 @@ class LLMClient:
                 continue
 
             if response.status_code in TRANSIENT_STATUS_CODES:
+
+                # A daily quota is not transient: retrying
+                # cannot succeed until the window resets.
+                if (
+                    response.status_code == 429
+                    and "retry in" in response.text.lower()
+                ):
+                    raise LLMRequestError(
+                        self._describe_failure(response)
+                    )
+
                 last_error = RuntimeError(
                     f"HTTP {response.status_code}"
                 )
