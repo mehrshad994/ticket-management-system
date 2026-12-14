@@ -165,6 +165,9 @@ async function openTicket(id) {
   try {
     const t = await request(`/tickets/${id}`);
     S.active = t;
+    S.aiTriage = null;
+    $("aiPanel").classList.add("hidden");
+    $("aiPanel").innerHTML = "";
     $("modalTitle").textContent = `Ticket #${t.ticket_id}`;
     $("details").innerHTML = detail("Subject", t.subject) + detail("Customer", t.customer?.full_name) + detail("Email", t.customer?.email) + detail("Priority", t.priority) + detail("Status", t.status) + detail("Assigned agent", t.assigned_agent?.full_name || "Unassigned") + detail("Description", t.description, true);
     renderActions(t);
@@ -178,10 +181,13 @@ function renderActions(t) {
   const priorities = ["Low", "Medium", "High", "Urgent"];
   let html = `<label>Status<select id="actionStatus">${statuses.map(x => `<option ${x === t.status ? "selected" : ""}>${x}</option>`).join("")}</select></label><label>Priority<select id="actionPriority">${priorities.map(x => `<option ${x === t.priority ? "selected" : ""}>${x}</option>`).join("")}</select></label><button id="saveChanges" class="primary">Save changes</button>`;
   if (role() === "Admin") html += `<button id="assignAgent" class="secondary">Assign agent</button>`;
+  html += `<button id="aiTriage" class="secondary">✨ AI triage</button><button id="aiDraft" class="secondary">✎ Draft reply</button>`;
   html += '<p id="actionMessage" class="action-message"></p>';
   $("actions").innerHTML = html;
   $("saveChanges").onclick = saveChanges;
   if ($("assignAgent")) $("assignAgent").onclick = showAssign;
+  $("aiTriage").onclick = runAiTriage;
+  $("aiDraft").onclick = runAiDraftReply;
 }
 async function saveChanges() {
   const t = S.active, b = $("saveChanges"), m = $("actionMessage");
@@ -207,6 +213,81 @@ function showAssign() {
       notice("Agent assigned.", "success");
     } catch (e) { $("actionMessage").textContent = e.message; }
   };
+}
+
+function aiPanelShow(html) {
+  $("aiPanel").innerHTML = html;
+  $("aiPanel").classList.remove("hidden");
+}
+function aiPanelError(title, message) {
+  aiPanelShow(`<div class="ai-head"><span class="ai-badge">${title}</span></div><p class="ai-error">${esc(message)}</p><div class="ai-actions"><button id="aiClose" class="secondary">Close</button></div>`);
+  $("aiClose").onclick = () => $("aiPanel").classList.add("hidden");
+}
+
+async function runAiTriage() {
+  const t = S.active, b = $("aiTriage");
+  b.disabled = true;
+  aiPanelShow('<div class="ai-head"><span class="ai-badge">AI TRIAGE</span></div><p class="ai-loading">Analyzing this ticket with the model…</p>');
+  try {
+    const d = await request(`/tickets/${t.ticket_id}/ai/triage`, { method: "POST" });
+    S.aiTriage = d;
+    const changed = (cur, sug) => cur !== sug ? ` <span class="minor">(now: ${esc(cur)})</span>` : "";
+    aiPanelShow(`
+      <div class="ai-head"><span class="ai-badge">AI TRIAGE</span><span class="ai-model">${esc(d.model)} · ${Math.round(d.confidence * 100)}% confidence</span></div>
+      <div class="ai-grid">
+        <div class="ai-cell"><label>SUGGESTED PRIORITY</label><p>${pill(d.suggested_priority, "priority")}${changed(d.current_priority, d.suggested_priority)}</p></div>
+        <div class="ai-cell"><label>SUGGESTED STATUS</label><p>${pill(d.suggested_status, "status")}${changed(d.current_status, d.suggested_status)}</p></div>
+        <div class="ai-cell"><label>DEPARTMENT</label><p>${esc(d.department)}</p></div>
+        <div class="ai-cell"><label>CURRENT PRIORITY</label><p>${pill(d.current_priority, "priority")}</p></div>
+      </div>
+      <p class="ai-reasoning">${esc(d.reasoning)}</p>
+      <div class="ai-actions"><button id="aiApply" class="primary">Apply suggestions</button><button id="aiDismiss" class="secondary">Dismiss</button></div>
+      <p id="aiMessage" class="action-message"></p>`);
+    $("aiApply").onclick = applyAiTriage;
+    $("aiDismiss").onclick = () => $("aiPanel").classList.add("hidden");
+  } catch (e) {
+    aiPanelError("AI TRIAGE", e.message);
+  } finally {
+    b.disabled = false;
+  }
+}
+
+async function applyAiTriage() {
+  const d = S.aiTriage;
+  if (!d) return;
+  const b = $("aiApply");
+  b.disabled = true;
+  $("actionStatus").value = d.suggested_status;
+  $("actionPriority").value = d.suggested_priority;
+  await saveChanges();
+  if (!$("ticketModal").classList.contains("hidden")) b.disabled = false;
+}
+
+async function runAiDraftReply() {
+  const t = S.active, b = $("aiDraft");
+  b.disabled = true;
+  aiPanelShow('<div class="ai-head"><span class="ai-badge">DRAFT REPLY</span></div><p class="ai-loading">Retrieving knowledge and drafting a reply…</p>');
+  try {
+    const d = await request(`/tickets/${t.ticket_id}/ai/draft-reply`, { method: "POST" });
+    aiPanelShow(`
+      <div class="ai-head"><span class="ai-badge">DRAFT REPLY</span><span class="ai-model">${esc(d.model)} · ${d.latency_ms}ms</span></div>
+      <textarea id="aiReplyText" class="ai-reply" readonly>${esc(d.reply)}</textarea>
+      ${d.sources.length ? `<div class="ai-sources">${d.sources.map(s => `<span class="ai-source">${esc(s)}</span>`).join("")}</div>` : '<p class="ai-error">No knowledge base match — a human should write this reply.</p>'}
+      <div class="ai-actions"><button id="aiCopy" class="primary">Copy reply</button><button id="aiDismiss" class="secondary">Dismiss</button></div>
+      <p id="aiMessage" class="action-message"></p>`);
+    $("aiCopy").onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(d.reply);
+        $("aiMessage").textContent = "Copied to clipboard.";
+        $("aiMessage").style.color = "#8fe3ff";
+      } catch { $("aiMessage").textContent = "Select the text and copy manually."; }
+    };
+    $("aiDismiss").onclick = () => $("aiPanel").classList.add("hidden");
+  } catch (e) {
+    aiPanelError("DRAFT REPLY", e.message);
+  } finally {
+    b.disabled = false;
+  }
 }
 
 $("showSignIn").onclick = () => setAuthMode("signin");

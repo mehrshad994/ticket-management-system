@@ -11,6 +11,7 @@ from tests.test_api import (
     client,
     auth_headers,
     auth_headers_as,
+    create_customer,
     post_ticket,
     create_customer_account,
     create_agent_account
@@ -313,3 +314,155 @@ def test_assistant_without_model_returns_503(client):
     )
 
     assert response.status_code == 503
+
+
+# --------------------------------------------------
+# DRAFT REPLY ENDPOINT (RAG)
+# --------------------------------------------------
+
+def test_draft_reply_requires_token(client):
+
+    post_ticket(client, 930)
+
+    response = client.post(
+        "/tickets/930/ai/draft-reply"
+    )
+
+    assert response.status_code == 401
+
+
+def test_draft_reply_is_forbidden_for_customers(client):
+
+    create_customer_account(
+        client,
+        customer_id=702,
+        user_id=702
+    )
+
+    post_ticket(client, 931)
+
+    headers = auth_headers_as(
+        client,
+        "customer702@example.com",
+        "CustomerPassword123!"
+    )
+
+    response = client.post(
+        "/tickets/931/ai/draft-reply",
+        headers=headers
+    )
+
+    assert response.status_code == 403
+
+
+def test_draft_reply_without_index_returns_503(client):
+
+    post_ticket(client, 932)
+
+    client.app.state.rag_index = None
+
+    response = client.post(
+        "/tickets/932/ai/draft-reply",
+        headers=auth_headers(client)
+    )
+
+    assert response.status_code == 503
+    assert "Knowledge base" in response.json()["detail"]
+
+
+def test_draft_reply_returns_grounded_draft(client):
+
+    create_customer(client, 1933)
+
+    client.post(
+        "/tickets/",
+        json={
+            "ticket_id": 933,
+            "customer_id": 1933,
+            "subject": "Refund not received yet",
+            "description": (
+                "I returned my jacket last week. "
+                "Where is my refund?"
+            ),
+            "priority": "Medium"
+        },
+        headers=auth_headers(client)
+    )
+
+    fake = install_fake_llm(
+        client,
+        [
+            LLMResponse(
+                content=(
+                    "Refunds arrive in 5 to 10 business "
+                    "days. [Refunds and Billing]"
+                ),
+                model="fake-model",
+                input_tokens=50,
+                output_tokens=20
+            )
+        ]
+    )
+
+    response = client.post(
+        "/tickets/933/ai/draft-reply",
+        headers=auth_headers(client)
+    )
+
+    assert response.status_code == 200
+
+    payload = response.json()
+
+    assert payload["ticket_id"] == 933
+    assert "5 to 10 business days" in payload["reply"]
+    assert payload["sources"]
+    assert payload["model"] == "fake-model"
+    assert payload["input_tokens"] == 50
+    assert payload["latency_ms"] >= 0
+
+    # Retrieval ran against the real knowledge index and
+    # found the refunds article for this ticket.
+    assert payload["retrieved"]
+    assert payload["retrieved"][0]["score"] > 0
+    assert payload["retrieved"][0]["title"] == (
+        "Refunds and Billing"
+    )
+
+    # The prompt carried both the ticket and the context.
+    user_message = fake.calls[0]["messages"][1]["content"]
+
+    assert "Refund not received yet" in user_message
+    assert "CONTEXT:" in user_message
+
+
+def test_draft_reply_model_failure_returns_502(client):
+
+    post_ticket(client, 934)
+
+    install_fake_llm(
+        client,
+        [
+            LLMRequestError(
+                "Model provider error (HTTP 429)"
+            )
+        ]
+    )
+
+    response = client.post(
+        "/tickets/934/ai/draft-reply",
+        headers=auth_headers(client)
+    )
+
+    assert response.status_code == 502
+
+
+def test_draft_reply_unknown_ticket_returns_404(client):
+
+    install_fake_llm(client, [])
+
+    response = client.post(
+        "/tickets/999999/ai/draft-reply",
+        headers=auth_headers(client)
+    )
+
+    assert response.status_code == 404

@@ -18,6 +18,7 @@ from storage.sqlite_storage import SQLiteStorage
 from storage.sqlite_user_repository import SQLiteUserRepository
 
 from ai.client import LLMClient
+from ai.rag import build_index
 
 from api.routes import router as ticket_router
 from api.auth_routes import router as auth_router
@@ -34,6 +35,8 @@ from utils.exceptions import (
 
 
 logger = logging.getLogger("novastore")
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 # --------------------------------------------------
@@ -83,6 +86,15 @@ async def lifespan(app: FastAPI):
             error
         )
 
+    rag_index = build_index(
+        PROJECT_ROOT / "knowledge"
+    )
+
+    if rag_index is None:
+        logger.warning(
+            "Knowledge base empty: draft replies disabled."
+        )
+
     app.state.storage = storage
     app.state.manager = manager
 
@@ -90,6 +102,7 @@ async def lifespan(app: FastAPI):
     app.state.password_service = password_service
     app.state.authentication_service = authentication_service
     app.state.llm_client = llm_client
+    app.state.rag_index = rag_index
 
     logger.info(
         "API started with %s ticket(s)",

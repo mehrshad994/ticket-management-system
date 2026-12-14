@@ -190,3 +190,22 @@ class AssistantResponse(BaseModel):
     input_tokens: int | None
     output_tokens: int | None
     latency_ms: int
+
+
+class RetrievedChunk(BaseModel):
+
+    title: str
+    chunk_id: str
+    score: float
+
+
+class DraftReplyResponse(BaseModel):
+
+    ticket_id: int
+    reply: str
+    sources: list[str]
+    retrieved: list[RetrievedChunk]
+    model: str
+    input_tokens: int | None
+    output_tokens: int | None
+    latency_ms: int

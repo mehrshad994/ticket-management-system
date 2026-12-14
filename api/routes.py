@@ -26,6 +26,7 @@ from models.enums import (
 
 from ai.triage import triage_ticket as run_triage
 from ai.agent import TicketAgent
+from ai.rag import draft_reply as run_draft_reply
 
 from utils.exceptions import LLMError
 
@@ -38,7 +39,8 @@ from api.schemas import (
     SupportAgentAssign,
     TriageResponse,
     AssistantRequest,
-    AssistantResponse
+    AssistantResponse,
+    DraftReplyResponse
 )
 
 
@@ -82,6 +84,27 @@ def require_llm_client(request: Request):
         )
 
     return llm_client
+
+
+def get_rag_index(request: Request):
+    return getattr(
+        request.app.state,
+        "rag_index",
+        None
+    )
+
+
+def require_rag_index(request: Request):
+
+    rag_index = get_rag_index(request)
+
+    if rag_index is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Knowledge base is not loaded."
+        )
+
+    return rag_index
 
 
 def serialize_ticket(ticket):
@@ -551,3 +574,51 @@ def run_assistant(
         ) from error
 
     return result.as_dict()
+
+
+# --------------------------------------------------
+# AI: DRAFT REPLY (RAG)
+# --------------------------------------------------
+
+@router.post(
+    "/{ticket_id}/ai/draft-reply",
+    response_model=DraftReplyResponse
+)
+def create_draft_reply(
+    ticket_id: int,
+    request: Request,
+    current_user: User = Depends(
+        require_roles(
+            UserRole.ADMIN,
+            UserRole.AGENT
+        )
+    )
+):
+
+    manager = get_manager(request)
+    llm_client = require_llm_client(request)
+    rag_index = require_rag_index(request)
+
+    ticket = get_accessible_ticket(
+        manager,
+        ticket_id,
+        current_user
+    )
+
+    try:
+        draft = run_draft_reply(
+            llm_client,
+            ticket,
+            rag_index
+        )
+
+    except LLMError as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Model request failed: {error}"
+        ) from error
+
+    return {
+        "ticket_id": ticket.ticket_id,
+        **draft.as_dict()
+    }
