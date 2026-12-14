@@ -21,12 +21,32 @@ Required keys:
 - "reasoning": one or two sentences explaining the decision
 - "confidence": number between 0 and 1
 
+Department definitions (choose by the core subject):
+- "Account": login, passwords, two-factor codes, locked
+  out, profile, email address, account access.
+- "Technical": bugs in how the product behaves, errors,
+  API, search, data loss, integrations. A bug stays
+  Technical even when money is involved (wrong totals,
+  wrong discounts); Billing is only for requests about
+  charges, invoices, refunds and subscriptions.
+- "Billing": payments, invoices, refunds, VAT, charges,
+  subscriptions, plan purchases.
+- "General": everything else - thanks, feedback, typos,
+  feature requests, general questions. Judge by what
+  THIS ticket is about: a thank-you or confirmation is
+  General even if it mentions an earlier issue.
+
 Guidelines:
 - "Urgent": outages, security issues, money taken without
-  delivery, all users blocked.
-- "High": major feature broken, data loss, no workaround.
-- "Medium": normal bugs and questions with a workaround.
-- "Low": cosmetic issues, questions and feature requests.
+  delivery, ALL or most users blocked.
+- "High": major feature broken, data loss, or a single
+  user locked out with no workaround at all.
+- "Medium": normal bugs and questions with a workaround,
+  including a locked-out user who still has a way in.
+- "Low": cosmetic issues, questions and feature requests,
+  and bugs that only annoy while the user can still get
+  their work done (for example degraded search results
+  the user works around by browsing).
 - If the ticket text clearly shows the problem is already
   solved, use status "Resolved" (or "Closed" when the
   customer closed it) and priority "Low".

@@ -50,7 +50,10 @@ SUPPORTED_PROVIDERS = (
 
 DEFAULT_MODELS = {
     "openrouter": "openrouter/free",
-    "gemini": "gemini-3.8-flash"
+    # flash-lite: 1s latency, large free daily quota,
+    # best score on the triage eval. Set LLM_MODEL in
+    # .env to override (e.g. gemini-3.8-flash, 20/day).
+    "gemini": "gemini-flash-lite-latest"
 }
 
 TIMEOUT_SECONDS = 60.0
