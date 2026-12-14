@@ -488,7 +488,10 @@ def triage_ticket(
         "department": result.department,
         "reasoning": result.reasoning,
         "confidence": result.confidence,
-        "model": llm_client.model
+        "model": llm_client.model,
+        "input_tokens": result.input_tokens,
+        "output_tokens": result.output_tokens,
+        "latency_ms": result.latency_ms
     }
 
 

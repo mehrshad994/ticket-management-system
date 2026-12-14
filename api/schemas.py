@@ -161,6 +161,9 @@ class TriageResponse(BaseModel):
     reasoning: str
     confidence: float
     model: str
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    latency_ms: int = 0
 
 
 class AssistantRequest(BaseModel):

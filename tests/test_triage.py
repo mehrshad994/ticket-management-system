@@ -211,5 +211,8 @@ def test_triage_result_as_dict():
         "status": "Open",
         "department": "Billing",
         "reasoning": "Money was charged without an order.",
-        "confidence": 0.9
+        "confidence": 0.9,
+        "input_tokens": 20,
+        "output_tokens": 15,
+        "latency_ms": 0
     }
