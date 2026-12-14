@@ -5,6 +5,21 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+
+# Load environment variables from the project .env file.
+# Values already present in the real environment take precedence.
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(
+        PROJECT_ROOT / ".env",
+        override=False
+    )
+
+except ImportError:
+    pass
+
 SETTINGS_FILE = (
     Path(__file__).resolve().parent / "settings.json"
 )

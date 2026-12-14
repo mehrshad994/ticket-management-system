@@ -37,3 +37,15 @@ class AuthenticationError(TicketManagementError):
 
 class InvalidAccessTokenError(AuthenticationError):
     """Raised when an access token is invalid or expired."""
+
+
+class LLMError(TicketManagementError):
+    """Base exception for language model operations."""
+
+
+class LLMConfigurationError(LLMError):
+    """Raised when the LLM client is not configured correctly."""
+
+
+class LLMRequestError(LLMError):
+    """Raised when the model provider rejects or fails a request."""
