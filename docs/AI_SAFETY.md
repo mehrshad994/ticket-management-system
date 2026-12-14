@@ -78,6 +78,10 @@ Recording failures never break the request itself.
 
 ## Evaluation discipline
 
+- Priority boundaries follow the signed policy in
+  [PRIORITY_POLICY.md](PRIORITY_POLICY.md); label
+  changes must cite a rule from it.
+
 - `evals/triage_dataset.jsonl` (17 cases) - development
   set; the prompt is tuned against it.
 - `evals/triage_heldout.jsonl` (10 cases) - used for

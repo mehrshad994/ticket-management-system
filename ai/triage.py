@@ -37,12 +37,18 @@ Department definitions (choose by the core subject):
   General even if it mentions an earlier issue.
 
 Guidelines:
-- "Urgent": outages, security issues, money taken without
-  delivery, ALL or most users blocked.
-- "High": major feature broken, data loss, or a single
-  user locked out with no self-service way back in - no
-  reset email arrives, no backup codes - even if an agent
-  could verify identity manually.
+- "Urgent": impact is systemic or security-critical:
+  an outage affecting ALL or most users, a security
+  breach or fraud, or money taken with no delivery at
+  all (payment settled, customer received nothing).
+- "High": impact limited to ONE customer or their team:
+  a major feature broken for them, data loss on their
+  account, or people locked out (including a whole team
+  locked out by a suspension or a lost authenticator
+  with no backup codes) even when manual identity
+  verification could get them back in. One customer's
+  team being blocked is never Urgent - Urgent requires
+  the problem to be shared by everyone.
 - "Medium": bugs that break functionality - crashes,
   errors, blank screens, failed operations or severe
   slowness - even when a workaround exists. Also normal
