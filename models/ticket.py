@@ -82,6 +82,14 @@ class Ticket:
         # suggestion exists for this ticket (None otherwise).
         self.ai_suggestion = None
 
+        # Set by storage when a background RAG reply draft
+        # exists for this ticket (None otherwise).
+        self.ai_reply = None
+
+        # Set by storage when a human has actually sent a
+        # reply to the customer ({content, sent_at, sent_by}).
+        self.reply = None
+
     @property
     def status(self):
         return self._status

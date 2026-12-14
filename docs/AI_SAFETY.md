@@ -26,29 +26,54 @@ and must keep passing.
 | Draft a customer reply (RAG) | ✅ drafts | ✅ sends |
 | Read tickets the current user can access | ✅ via tools | - |
 | Change ticket status, priority, assignment | ❌ no tool exists | ✅ only |
-| Send messages to customers | ❌ not implemented | ✅ only |
+| Send messages to customers | ❌ no tool/endpoint callable by AI | ✅ only, via `POST /tickets/{id}/replies` |
 | Delete data, manage users | ❌ not implemented | ✅ only |
 
 The AI layer has **no write tools at all**. Triage results
 reach the database only when a staff member clicks *Apply*
-in the frontend, and draft replies reach customers only when
-a human copies/sends them (human-in-the-loop).
+in the frontend, and a draft reaches the customer only when
+a staff member explicitly sends it via
+`POST /tickets/{id}/replies` (human-in-the-loop).
+
+## Delivery to the customer
+
+The only path that ever reaches a customer is
+`POST /tickets/{id}/replies`:
+
+- Requires the Admin or Agent role (`require_roles`);
+  customers get `403`.
+- The human reviews and may edit the text first - the
+  frontend sends whatever is in the editable box, so the
+  AI draft is a starting point, not the final word.
+- Sending stores `reply_content` / `reply_sent_at` /
+  `reply_sent_by`, consumes the AI draft (`ai_reply_*`
+  reset to `NULL`) and refreshes `updated_at` so the
+  follow-up watcher treats the ticket as answered.
+- Serialization is role-aware (`serialize_ticket`):
+  `ai_suggestion` and `ai_reply` are **staff-only** and
+  are `null` for customers; `reply` is customer-facing
+  content and is visible to everyone with access.
+- Nothing in the system - background tasks, watcher or
+  agent loop - can call this endpoint on its own.
 
 ## Autonomous layer (event-driven)
 
-Two background features run without a click, but they follow
+Background features run without a click, but they follow
 the same rule: **the model only ever writes a suggestion or
-a draft, never ticket state**.
+a draft, never ticket state and never a delivered message**.
 
 | Feature | Trigger | What it writes | What it never does |
 |---------|---------|----------------|--------------------|
 | Auto-triage (`ai/automation.auto_triage_ticket`) | `POST /tickets/` → FastAPI `BackgroundTasks` | `ai_suggestion_*` columns on the ticket + one `ai_runs` row (`operation=auto_triage`) | Never changes priority/status; the response returns `state: "pending"` immediately and never blocks on the model |
+| Auto-reply (`ai/automation.auto_reply_ticket`) | `POST /tickets/` → FastAPI `BackgroundTasks` | `ai_reply_*` columns on the ticket + one `ai_runs` row (`operation=auto_reply`) | Never sends anything; the draft waits for a human to edit and send it |
 | Follow-up watcher (`ai/automation.FollowUpWatcher`) | Periodic loop started in lifespan (`AI_WATCHER_INTERVAL_SECONDS`, default 300s) | One row in `ai_follow_ups` + one `ai_runs` row (`operation=follow_up`) | Never sends anything; one draft per ticket ever, so a failing model cannot burn quota |
 
 Controls (environment variables):
 
 - `AI_AUTO_TRIAGE` (default `true`) - triage new tickets
   in the background.
+- `AI_AUTO_REPLY` (default `true`) - draft a grounded
+  first reply for new tickets in the background.
 - `AI_WATCHER_ENABLED` (default `true`), 
   `AI_WATCHER_INTERVAL_SECONDS` (default `300`),
   `AI_STALE_HOURS` (default `24`, `0` = any open ticket),
@@ -56,12 +81,17 @@ Controls (environment variables):
 
 Safety properties:
 
-- Both operations charge the **creator's/user's** rate-limit
-  bucket; bulk ticket creation cannot farm model calls.
-- A stored suggestion is cleared as soon as a human edits
-  priority/status (`PATCH`) or dismisses it
+- All background operations charge the **creator's/user's**
+  rate-limit bucket; bulk ticket creation cannot farm
+  model calls.
+- A stored triage suggestion is cleared as soon as a human
+  edits priority/status (`PATCH`) or dismisses it
   (`DELETE /tickets/{id}/ai/suggestion`), so a stale
   suggestion can never be applied over newer human intent.
+- The reply draft is cleared when a reply is sent or when
+  it is dismissed (`DELETE /tickets/{id}/ai/reply`), and it
+  deliberately survives status/priority edits - it is about
+  what to tell the customer, not about ticket state.
 - Model failures become `state: "error"` on the ticket or
   the follow-up row; the ticket itself is never affected
   and the error is recorded in `ai_runs`.

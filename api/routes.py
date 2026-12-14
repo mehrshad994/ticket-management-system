@@ -30,7 +30,7 @@ from models.enums import (
 from ai.triage import triage_ticket as run_triage
 from ai.agent import TicketAgent
 from ai.rag import draft_reply as run_draft_reply
-from ai.automation import auto_triage_ticket
+from ai.automation import auto_triage_ticket, auto_reply_ticket
 
 from utils.exceptions import LLMError
 
@@ -44,7 +44,8 @@ from api.schemas import (
     TriageResponse,
     AssistantRequest,
     AssistantResponse,
-    DraftReplyResponse
+    DraftReplyResponse,
+    ReplyCreate
 )
 
 
@@ -189,12 +190,29 @@ def clear_stale_suggestion(request: Request, ticket):
     ticket.ai_suggestion = None
 
 
-def serialize_ticket(ticket):
+def serialize_ticket(ticket, current_user=None):
     details = ticket.get_details()
 
-    # Background AI triage suggestion, when one exists.
+    # The reply a human actually sent is customer-facing
+    # content: everyone with access to the ticket sees it.
+    if getattr(ticket, "reply", None) is not None:
+        details["reply"] = ticket.reply
+
+    # Internal AI state (suggestions and unsent drafts)
+    # never leaks to customers - it is advisory working
+    # material for staff only.
+    is_staff = current_user is not None and (
+        current_user.role in (UserRole.ADMIN, UserRole.AGENT)
+    )
+
+    if not is_staff:
+        return details
+
     if getattr(ticket, "ai_suggestion", None) is not None:
         details["ai_suggestion"] = ticket.ai_suggestion
+
+    if getattr(ticket, "ai_reply", None) is not None:
+        details["ai_reply"] = ticket.ai_reply
 
     return details
 
@@ -291,10 +309,11 @@ def create_ticket(
         priority=ticket_data.priority
     )
 
-    # Event-driven AI: triage the new ticket in the
-    # background so a suggestion is ready before anyone
-    # opens it. The response is never blocked or failed
-    # by the model call.
+    # Event-driven AI: triage the new ticket and draft a
+    # first reply in the background, so both a suggestion
+    # and a grounded reply are ready before anyone opens
+    # the ticket. Neither response is ever blocked or
+    # failed by a model call.
     if (
         getattr(request.app.state, "ai_auto_triage", False)
         and getattr(request.app.state, "llm_client", None)
@@ -314,7 +333,26 @@ def create_ticket(
             current_user.user_id
         )
 
-    return serialize_ticket(ticket)
+    if (
+        getattr(request.app.state, "ai_auto_reply", False)
+        and getattr(request.app.state, "llm_client", None)
+        is not None
+    ):
+
+        request.app.state.storage.set_ai_reply_pending(
+            ticket.ticket_id
+        )
+
+        ticket.ai_reply = {"state": "pending"}
+
+        background_tasks.add_task(
+            auto_reply_ticket,
+            request.app,
+            ticket.ticket_id,
+            current_user.user_id
+        )
+
+    return serialize_ticket(ticket, current_user)
 
 
 # --------------------------------------------------
@@ -380,7 +418,7 @@ def get_all_tickets(
 
     return {
         "items": [
-            serialize_ticket(ticket)
+            serialize_ticket(ticket, current_user)
             for ticket in result["items"]
         ],
         "total": result["total"],
@@ -412,7 +450,7 @@ def get_ticket(
         current_user
     )
 
-    return serialize_ticket(ticket)
+    return serialize_ticket(ticket, current_user)
 
 
 # --------------------------------------------------
@@ -450,7 +488,7 @@ def update_ticket_status(
 
     clear_stale_suggestion(request, ticket)
 
-    return serialize_ticket(ticket)
+    return serialize_ticket(ticket, current_user)
 
 
 # --------------------------------------------------
@@ -488,7 +526,7 @@ def update_ticket_priority(
 
     clear_stale_suggestion(request, ticket)
 
-    return serialize_ticket(ticket)
+    return serialize_ticket(ticket, current_user)
 
 
 # --------------------------------------------------
@@ -552,7 +590,7 @@ def assign_support_agent(
         agent
     )
 
-    return serialize_ticket(ticket)
+    return serialize_ticket(ticket, current_user)
 
 
 # --------------------------------------------------
@@ -693,6 +731,117 @@ def dismiss_ai_suggestion(
     clear_stale_suggestion(request, ticket)
 
     return None
+
+
+# --------------------------------------------------
+# AI: DISMISS SUGGESTED REPLY
+# --------------------------------------------------
+
+@router.delete(
+    "/{ticket_id}/ai/reply",
+    status_code=status.HTTP_204_NO_CONTENT
+)
+def dismiss_ai_reply(
+    ticket_id: int,
+    request: Request,
+    current_user: User = Depends(
+        require_roles(
+            UserRole.ADMIN,
+            UserRole.AGENT
+        )
+    )
+):
+    """Drop the stored reply draft (sent or refused)."""
+
+    manager = get_manager(request)
+
+    ticket = get_accessible_ticket(
+        manager,
+        ticket_id,
+        current_user
+    )
+
+    try:
+        request.app.state.storage.clear_ai_reply(
+            ticket.ticket_id
+        )
+
+    except Exception:
+        logger.warning(
+            "Failed to clear suggested reply for ticket=%s",
+            ticket.ticket_id,
+            exc_info=True
+        )
+
+    ticket.ai_reply = None
+
+    return None
+
+
+# --------------------------------------------------
+# SEND A REPLY TO THE CUSTOMER (HUMAN APPROVED)
+# --------------------------------------------------
+
+@router.post(
+    "/{ticket_id}/replies",
+    status_code=status.HTTP_201_CREATED
+)
+def send_reply(
+    ticket_id: int,
+    data: ReplyCreate,
+    request: Request,
+    current_user: User = Depends(
+        require_roles(
+            UserRole.ADMIN,
+            UserRole.AGENT
+        )
+    )
+):
+    """Deliver a human-reviewed reply to the customer.
+
+    This is the only path that ever reaches the customer:
+    staff must send it explicitly (ideally after editing
+    the AI draft). Nothing in the system sends messages
+    on its own.
+    """
+
+    manager = get_manager(request)
+
+    ticket = get_accessible_ticket(
+        manager,
+        ticket_id,
+        current_user
+    )
+
+    content = (data.content or "").strip()
+
+    if not content:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Reply content cannot be empty."
+        )
+
+    try:
+        request.app.state.storage.save_customer_reply(
+            ticket.ticket_id,
+            content,
+            current_user.user_id
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error)
+        )
+
+    # Refresh the in-memory ticket so the response and the
+    # follow-up watcher both see the new state.
+    fresh = manager.get_ticket(ticket.ticket_id)
+
+    return {
+        "ok": True,
+        "ticket": serialize_ticket(fresh, current_user)
+    }
 
 
 # --------------------------------------------------

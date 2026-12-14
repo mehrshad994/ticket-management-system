@@ -209,6 +209,106 @@ def auto_triage_ticket(app, ticket_id: int, user_id: int):
 
 
 # --------------------------------------------------
+# SUGGESTED REPLY ON TICKET CREATION
+# --------------------------------------------------
+
+def auto_reply_ticket(app, ticket_id: int, user_id: int):
+    """Background task: draft a grounded first reply.
+
+    The draft is *stored on the ticket* for a human to
+    review, copy and send. Nothing is ever sent to the
+    customer from here.
+    """
+
+    state = app.state
+
+    storage = state.storage
+    llm_client = getattr(state, "llm_client", None)
+    rag_index = getattr(state, "rag_index", None)
+
+    if llm_client is None or rag_index is None:
+        storage.clear_ai_reply(ticket_id)
+        return
+
+    # Same bucket as every other AI call made on behalf
+    # of this user: creation cannot farm drafts either.
+    limiter = getattr(state, "ai_limiter", None)
+
+    if limiter is not None:
+
+        allowed, _retry_after = limiter.check(
+            f"user:{user_id}"
+        )
+
+        if not allowed:
+            storage.clear_ai_reply(ticket_id)
+            logger.info(
+                "Auto-reply skipped (rate limit): "
+                "ticket=%s user=%s",
+                ticket_id,
+                user_id
+            )
+            return
+
+    ticket = state.manager.get_ticket(ticket_id)
+
+    if ticket is None:
+        storage.clear_ai_reply(ticket_id)
+        return
+
+    started_at = time.perf_counter()
+
+    try:
+        draft = draft_reply(llm_client, ticket, rag_index)
+
+    except Exception as error:
+
+        storage.set_ai_reply_error(ticket_id)
+
+        record_run(state, {
+            "operation": "auto_reply",
+            "ticket_id": ticket_id,
+            "user_id": user_id,
+            "model": llm_client.model,
+            "success": False,
+            "error": str(error)[:500],
+            "latency_ms": elapsed_ms(started_at)
+        })
+
+        logger.warning(
+            "Auto-reply failed for ticket=%s: %s",
+            ticket_id,
+            error
+        )
+        return
+
+    storage.save_ai_reply(
+        ticket_id,
+        draft.reply,
+        draft.sources,
+        model=llm_client.model
+    )
+
+    record_run(state, {
+        "operation": "auto_reply",
+        "ticket_id": ticket_id,
+        "user_id": user_id,
+        "model": llm_client.model,
+        "success": True,
+        "input_tokens": draft.input_tokens,
+        "output_tokens": draft.output_tokens,
+        "latency_ms": elapsed_ms(started_at)
+    })
+
+    logger.info(
+        "Suggested reply ready for ticket=%s "
+        "(%s source(s))",
+        ticket_id,
+        len(draft.sources)
+    )
+
+
+# --------------------------------------------------
 # FOLLOW-UP WATCHER
 # --------------------------------------------------
 

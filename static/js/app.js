@@ -10,7 +10,8 @@ const S = {
   active: null,
   timer: null,
   view: "overview",
-  followUps: []
+  followUps: [],
+  aiTimer: null
 };
 const $ = id => document.getElementById(id);
 const role = () => S.user?.role || "";
@@ -245,18 +246,33 @@ function renderTickets() {
     $("ticketRows").innerHTML = '<tr><td colspan="6" class="empty">No requests found for these filters.</td></tr>';
     return;
   }
-  $("ticketRows").innerHTML = S.tickets.map(t => `<tr data-id="${Number(t.ticket_id)}"><td><span class="id">#${Number(t.ticket_id)}</span><div class="subject">${esc(t.subject)}${t.ai_suggestion?.state === "ready" ? '<span class="ai-flag" title="AI triage suggestion ready — open to review">✦</span>' : ""}</div></td><td>${esc(t.customer?.full_name || "—")}<div class="minor">${esc(t.customer?.email || "")}</div></td><td>${pill(t.priority, "priority")}</td><td>${pill(t.status, "status")}</td><td>${esc(t.assigned_agent?.full_name || "Unassigned")}</td><td>›</td></tr>`).join("");
+  $("ticketRows").innerHTML = S.tickets.map(t => `<tr data-id="${Number(t.ticket_id)}"><td><span class="id">#${Number(t.ticket_id)}</span><div class="subject">${esc(t.subject)}${t.ai_suggestion?.state === "ready" ? '<span class="ai-flag" title="AI triage suggestion ready — open to review">✦</span>' : ""}${t.ai_reply?.state === "ready" ? '<span class="ai-flag ai-flag-reply" title="Suggested reply ready — open to review">✎</span>' : ""}</div></td><td>${esc(t.customer?.full_name || "—")}<div class="minor">${esc(t.customer?.email || "")}</div></td><td>${pill(t.priority, "priority")}</td><td>${pill(t.status, "status")}</td><td>${esc(t.assigned_agent?.full_name || "Unassigned")}</td><td>›</td></tr>`).join("");
 }
 function detail(label, value, full = false) { return `<div class="detail ${full ? "full" : ""}"><label>${esc(label)}</label><p>${esc(value || "—")}</p></div>`; }
+
+function renderDetails(t) {
+  let html = detail("Subject", t.subject) + detail("Customer", t.customer?.full_name) + detail("Email", t.customer?.email) + detail("Priority", t.priority) + detail("Status", t.status) + detail("Assigned agent", t.assigned_agent?.full_name || "Unassigned") + detail("Description", t.description, true);
+
+  // The reply a human sent is customer-facing content.
+  if (t.reply?.content) {
+    html += `<div class="detail full sent-reply"><label>Reply from our team${t.reply.sent_at ? " · " + esc(String(t.reply.sent_at).slice(0, 16).replace("T", " ")) : ""}</label><p>${esc(t.reply.content)}</p></div>`;
+  }
+
+  $("details").innerHTML = html;
+}
+
 async function openTicket(id) {
   try {
     const t = await request(`/tickets/${id}`);
+    stopAiPoll();
     S.active = t;
     S.aiTriage = null;
     $("aiPanel").classList.add("hidden");
     $("aiPanel").innerHTML = "";
+    $("replyPanel").classList.add("hidden");
+    $("replyPanel").innerHTML = "";
     $("modalTitle").textContent = `Ticket #${t.ticket_id}`;
-    $("details").innerHTML = detail("Subject", t.subject) + detail("Customer", t.customer?.full_name) + detail("Email", t.customer?.email) + detail("Priority", t.priority) + detail("Status", t.status) + detail("Assigned agent", t.assigned_agent?.full_name || "Unassigned") + detail("Description", t.description, true);
+    renderDetails(t);
     renderActions(t);
     $("ticketModal").classList.remove("hidden");
     maybeShowAiSuggestion(t);
@@ -315,6 +331,7 @@ function aiPanelError(title, message) {
 async function runAiTriage() {
   const t = S.active, b = $("aiTriage");
   b.disabled = true;
+  stopAiPoll();
   aiPanelShow('<div class="ai-head"><span class="ai-badge">AI TRIAGE</span></div><p class="ai-loading">Analyzing this ticket with the model…</p>');
   try {
     const d = await request(`/tickets/${t.ticket_id}/ai/triage`, { method: "POST" });
@@ -358,16 +375,33 @@ async function forgetAiSuggestion(ticketId) {
 }
 
 // --------------------------------------------------
-// BACKGROUND (AUTO) TRIAGE DISPLAY
+// BACKGROUND (AUTO) TRIAGE + REPLY DISPLAY
 // --------------------------------------------------
+
+function aiReplyPanelShow(html) {
+  $("replyPanel").innerHTML = html;
+  $("replyPanel").classList.remove("hidden");
+}
 
 function maybeShowAiSuggestion(t) {
   if (!isStaff()) return;
+
   const s = t.ai_suggestion;
-  if (!s) return;
-  if (s.state === "ready") showStoredTriage(t, s);
-  else if (s.state === "pending") showPendingSuggestion(t);
-  // "error": keep quiet; the manual buttons still work.
+  const r = t.ai_reply;
+
+  if (s && s.state === "ready") showStoredTriage(t, s);
+  else if (s && s.state === "pending")
+    aiPanelShow('<div class="ai-head"><span class="ai-badge">AI TRIAGE · AUTO</span><span class="ai-model">background run</span></div><p class="ai-loading">✨ The AI is triaging this ticket in the background…</p>');
+
+  if (r && r.state === "ready") showStoredReply(t, r);
+  else if (r && r.state === "pending")
+    aiReplyPanelShow('<div class="ai-head"><span class="ai-badge">AI REPLY · AUTO</span><span class="ai-model">background run</span></div><p class="ai-loading">✎ Drafting a grounded first reply…</p>');
+
+  // "error" states stay quiet: the manual buttons work.
+
+  const waiting = [s, r].some(x => x && x.state === "pending");
+
+  if (waiting) startAiPoll(t.ticket_id);
 }
 
 function showStoredTriage(t, s) {
@@ -385,27 +419,129 @@ function showStoredTriage(t, s) {
   });
 }
 
-function showPendingSuggestion(t) {
-  aiPanelShow('<div class="ai-head"><span class="ai-badge">AI TRIAGE · AUTO</span><span class="ai-model">background run</span></div><p class="ai-loading">✨ The AI is triaging this ticket in the background…</p>');
+function showStoredReply(t, r) {
+  const sources = (r.sources || [])
+    .map(src => `<span class="ai-source">${esc(src)}</span>`)
+    .join("");
+
+  aiReplyPanelShow(`
+    <div class="ai-head"><span class="ai-badge">AI REPLY · AUTO</span><span class="ai-model">${esc(r.model || "auto-reply")} · background run</span></div>
+    <p class="ai-reply-label">SUGGESTED FIRST REPLY — EDIT BEFORE SENDING</p>
+    <textarea id="aiReplyText" class="ai-reply" rows="7">${esc(r.content || "")}</textarea>
+    ${sources ? `<div class="ai-sources">${sources}</div>` : ""}
+    <p class="ai-reply-note">Nothing is sent automatically. Review, edit if needed, then send it yourself.</p>
+    <div class="ai-actions"><button id="aiSendReply" class="primary">Send to customer</button><button id="aiDismissReply" class="secondary">Dismiss</button></div>
+    <p id="replyMessage" class="action-message"></p>`);
+
+  $("aiSendReply").onclick = sendAiReply;
+  $("aiDismissReply").onclick = dismissAiReply;
+}
+
+async function sendAiReply() {
+  const ticketId = S.active?.ticket_id;
+  const content = $("aiReplyText")?.value.trim() || "";
+  const b = $("aiSendReply");
+  const m = $("replyMessage");
+
+  if (!content) {
+    m.textContent = "Write or keep the reply text before sending.";
+    m.className = "action-message";
+    return;
+  }
+
+  b.disabled = true;
+  b.textContent = "Sending…";
+
+  try {
+    const res = await request(`/tickets/${ticketId}/replies`, {
+      method: "POST",
+      body: JSON.stringify({ content })
+    });
+
+    S.active = res.ticket;
+    stopAiPoll();
+    $("replyPanel").classList.add("hidden");
+    $("replyPanel").innerHTML = "";
+
+    renderDetails(S.active);
+    loadTickets();
+
+    m.textContent = "Reply sent to the customer ✓";
+    m.className = "action-message success-text";
+    $("replyPanel").classList.remove("hidden");
+    $("replyPanel").innerHTML =
+      '<div class="ai-head"><span class="ai-badge">REPLY SENT</span></div>' +
+      '<p class="ai-reply-note">The customer can now see this reply on the ticket.</p>';
+    notice("Reply sent to the customer.");
+  } catch (error) {
+    b.disabled = false;
+    b.textContent = "Send to customer";
+    m.textContent = error.message || "Could not send the reply.";
+    m.className = "action-message";
+  }
+}
+
+async function dismissAiReply() {
+  const ticketId = S.active?.ticket_id;
+  if (!ticketId) return;
+
+  try {
+    await request(`/tickets/${ticketId}/ai/reply`, { method: "DELETE" });
+    if (S.active && S.active.ticket_id === ticketId) S.active.ai_reply = null;
+  } catch { /* can be dismissed again later */ }
+
+  $("replyPanel").classList.add("hidden");
+}
+
+function pollStillValid(ticketId) {
+  return !$("ticketModal").classList.contains("hidden")
+    && S.active
+    && S.active.ticket_id === ticketId;
+}
+
+function stopAiPoll() {
+  if (S.aiTimer) { clearTimeout(S.aiTimer); S.aiTimer = null; }
+}
+
+// One shared poll refreshes both background panels with a
+// single request, bounded at 6 tries x 2 seconds.
+function startAiPoll(ticketId) {
+  stopAiPoll();
   let tries = 0;
-  const stillOpen = () =>
-    !$("ticketModal").classList.contains("hidden") &&
-    S.active && S.active.ticket_id === t.ticket_id;
-  const poll = async () => {
+
+  const step = async () => {
     tries++;
-    if (!stillOpen()) return;
+    if (!pollStillValid(ticketId)) { S.aiTimer = null; return; }
+
+    let fresh;
     try {
-      const fresh = await request(`/tickets/${t.ticket_id}`);
-      if (!stillOpen()) return;
-      S.active = fresh;
-      const s = fresh.ai_suggestion;
-      if (s && s.state === "ready") return showStoredTriage(fresh, s);
-      if (s && s.state === "error") return $("aiPanel").classList.add("hidden");
-      if (tries < 6) setTimeout(poll, 2000);
-      else $("aiPanel").classList.add("hidden");
-    } catch { /* transient: try again on the next tick */ }
+      fresh = await request(`/tickets/${ticketId}`);
+    } catch {
+      if (tries < 6) S.aiTimer = setTimeout(step, 2000);
+      return;
+    }
+
+    if (!pollStillValid(ticketId)) { S.aiTimer = null; return; }
+
+    S.active = fresh;
+    const s = fresh.ai_suggestion;
+    const r = fresh.ai_reply;
+    let stillWaiting = false;
+
+    if (s && s.state === "ready") showStoredTriage(fresh, s);
+    else if (s && s.state === "pending") stillWaiting = true;
+
+    if (r && r.state === "ready") showStoredReply(fresh, r);
+    else if (r && r.state === "pending") stillWaiting = true;
+
+    if (s && s.state === "error") $("aiPanel").classList.add("hidden");
+    if (r && r.state === "error") $("replyPanel").classList.add("hidden");
+
+    if (stillWaiting && tries < 6) S.aiTimer = setTimeout(step, 2000);
+    else S.aiTimer = null;
   };
-  setTimeout(poll, 2000);
+
+  S.aiTimer = setTimeout(step, 2000);
 }
 
 async function applyAiTriage() {
@@ -426,6 +562,7 @@ async function applyAiTriage() {
 async function runAiDraftReply() {
   const t = S.active, b = $("aiDraft");
   b.disabled = true;
+  stopAiPoll();
   aiPanelShow('<div class="ai-head"><span class="ai-badge">DRAFT REPLY</span></div><p class="ai-loading">Retrieving knowledge and drafting a reply…</p>');
   try {
     const d = await request(`/tickets/${t.ticket_id}/ai/draft-reply`, { method: "POST" });

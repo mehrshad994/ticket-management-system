@@ -97,6 +97,43 @@ class AITriageSuggestion(BaseModel):
     suggested_at: str | None = None
 
 
+class AIReplyDraft(BaseModel):
+    """Background RAG reply draft attached to a ticket.
+
+    Advisory only: a human reviews and sends it. The API
+    never delivers it to the customer by itself.
+    """
+
+    state: str = Field(
+        description=(
+            "'pending' (being drafted), 'ready' (review "
+            "and send) or 'error'."
+        )
+    )
+    content: str | None = None
+    sources: list[str] = Field(default_factory=list)
+    model: str | None = None
+    drafted_at: str | None = None
+
+
+class SentReply(BaseModel):
+    """The reply a human actually sent to the customer."""
+
+    content: str
+    sent_at: str | None = None
+    sent_by: int | None = None
+
+
+class ReplyCreate(BaseModel):
+    """Human-approved reply to be delivered to the customer."""
+
+    content: str = Field(
+        min_length=1,
+        max_length=10000,
+        description="Final text sent to the customer."
+    )
+
+
 class TicketResponse(BaseModel):
 
     ticket_id: int
@@ -107,6 +144,8 @@ class TicketResponse(BaseModel):
     status: TicketStatus
     assigned_agent: SupportAgentResponse | None = None
     ai_suggestion: AITriageSuggestion | None = None
+    ai_reply: AIReplyDraft | None = None
+    reply: SentReply | None = None
 
 
 # --------------------------------------------------

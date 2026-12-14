@@ -109,6 +109,7 @@ def client(tmp_path, monkeypatch):
         # model call install their own scripted responses.
         test_client.app.state.llm_client = FakeLLM()
         test_client.app.state.ai_auto_triage = False
+        test_client.app.state.ai_auto_reply = False
 
         password_service = test_client.app.state.password_service
 

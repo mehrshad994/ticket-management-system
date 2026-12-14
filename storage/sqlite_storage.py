@@ -1,4 +1,5 @@
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -194,7 +195,18 @@ class SQLiteStorage(TicketRepository):
                 "ai_sug_reasoning": "TEXT",
                 "ai_sug_confidence": "REAL",
                 "ai_sug_model": "TEXT",
-                "ai_sug_at": "TEXT"
+                "ai_sug_at": "TEXT",
+                "ai_reply_state": (
+                    "TEXT CHECK (ai_reply_state "
+                    "IN ('pending', 'ready', 'error'))"
+                ),
+                "ai_reply_content": "TEXT",
+                "ai_reply_sources": "TEXT",
+                "ai_reply_model": "TEXT",
+                "ai_reply_at": "TEXT",
+                "reply_content": "TEXT",
+                "reply_sent_at": "TEXT",
+                "reply_sent_by": "INTEGER"
             }
 
             for column, definition in additions.items():
@@ -446,6 +458,16 @@ class SQLiteStorage(TicketRepository):
                     tickets.ai_sug_model,
                     tickets.ai_sug_at,
 
+                    tickets.ai_reply_state,
+                    tickets.ai_reply_content,
+                    tickets.ai_reply_sources,
+                    tickets.ai_reply_model,
+                    tickets.ai_reply_at,
+
+                    tickets.reply_content,
+                    tickets.reply_sent_at,
+                    tickets.reply_sent_by,
+
                     customers.customer_id,
                     customers.full_name AS customer_name,
                     customers.email AS customer_email,
@@ -573,6 +595,8 @@ class SQLiteStorage(TicketRepository):
             )
 
         ticket.ai_suggestion = self._row_to_suggestion(row)
+        ticket.ai_reply = self._row_to_reply(row)
+        ticket.reply = self._row_to_sent_reply(row)
 
         return ticket
 
@@ -598,6 +622,52 @@ class SQLiteStorage(TicketRepository):
             "suggested_at": row["ai_sug_at"]
         }
 
+    def _row_to_reply(self, row):
+        """Build the stored suggested-reply payload."""
+
+        state = row["ai_reply_state"]
+
+        if state is None:
+            return None
+
+        if state != "ready":
+            return {"state": state}
+
+        sources = row["ai_reply_sources"]
+
+        if isinstance(sources, str) and sources:
+
+            try:
+                sources = json.loads(sources)
+
+            except (TypeError, ValueError):
+                sources = [sources]
+
+        else:
+            sources = []
+
+        return {
+            "state": "ready",
+            "content": row["ai_reply_content"],
+            "sources": sources,
+            "model": row["ai_reply_model"],
+            "drafted_at": row["ai_reply_at"]
+        }
+
+    def _row_to_sent_reply(self, row):
+        """Build the reply a human actually sent."""
+
+        content = row["reply_content"]
+
+        if content is None:
+            return None
+
+        return {
+            "content": content,
+            "sent_at": row["reply_sent_at"],
+            "sent_by": row["reply_sent_by"]
+        }
+
     def _fetch_tickets(self, where_clause="", parameters=()):
 
         query = """
@@ -616,6 +686,16 @@ class SQLiteStorage(TicketRepository):
                 tickets.ai_sug_confidence,
                 tickets.ai_sug_model,
                 tickets.ai_sug_at,
+
+                tickets.ai_reply_state,
+                tickets.ai_reply_content,
+                tickets.ai_reply_sources,
+                tickets.ai_reply_model,
+                tickets.ai_reply_at,
+
+                tickets.reply_content,
+                tickets.reply_sent_at,
+                tickets.reply_sent_by,
 
                 customers.customer_id,
                 customers.full_name AS customer_name,
@@ -792,6 +872,16 @@ class SQLiteStorage(TicketRepository):
                     tickets.ai_sug_confidence,
                     tickets.ai_sug_model,
                     tickets.ai_sug_at,
+
+                    tickets.ai_reply_state,
+                    tickets.ai_reply_content,
+                    tickets.ai_reply_sources,
+                    tickets.ai_reply_model,
+                    tickets.ai_reply_at,
+
+                    tickets.reply_content,
+                    tickets.reply_sent_at,
+                    tickets.reply_sent_by,
 
                     customers.customer_id,
                     customers.full_name AS customer_name,
@@ -973,6 +1063,120 @@ class SQLiteStorage(TicketRepository):
                 (None, None, None, None, None,
                  None, None, None)
             )
+
+    # --------------------------------------------------
+    # AUTOMATIC SUGGESTED REPLIES
+    # --------------------------------------------------
+
+    def _set_reply_fields(self, connection, ticket_id, values):
+
+        cursor = connection.execute(
+            """
+            UPDATE tickets
+            SET
+                ai_reply_state = ?,
+                ai_reply_content = ?,
+                ai_reply_sources = ?,
+                ai_reply_model = ?,
+                ai_reply_at = ?
+            WHERE ticket_id = ?
+            """,
+            (*values, ticket_id)
+        )
+
+        return cursor.rowcount
+
+    def set_ai_reply_pending(self, ticket_id):
+        """Mark a ticket as being answered in the background."""
+
+        with self._connect() as connection:
+
+            return self._set_reply_fields(
+                connection,
+                ticket_id,
+                ("pending", None, None, None, datetime_now())
+            )
+
+    def save_ai_reply(self, ticket_id, content, sources, model):
+        """Persist a completed background reply draft."""
+
+        with self._connect() as connection:
+
+            return self._set_reply_fields(
+                connection,
+                ticket_id,
+                (
+                    "ready",
+                    content,
+                    json.dumps(sources or []),
+                    model,
+                    datetime_now()
+                )
+            )
+
+    def set_ai_reply_error(self, ticket_id):
+        """Record that a background reply attempt failed."""
+
+        with self._connect() as connection:
+
+            return self._set_reply_fields(
+                connection,
+                ticket_id,
+                ("error", None, None, None, datetime_now())
+            )
+
+    def clear_ai_reply(self, ticket_id):
+        """Drop the suggested reply (sent or refused)."""
+
+        with self._connect() as connection:
+
+            return self._set_reply_fields(
+                connection,
+                ticket_id,
+                (None, None, None, None, None)
+            )
+
+    # --------------------------------------------------
+    # REPLIES SENT TO THE CUSTOMER
+    # --------------------------------------------------
+
+    def save_customer_reply(
+        self,
+        ticket_id,
+        content,
+        user_id
+    ):
+        """Store the reply a human sent, and consume the draft.
+
+        Sending marks the ticket as active again (so the
+        follow-up watcher leaves it alone) and clears the
+        AI draft, which has now served its purpose.
+        """
+
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Reply content cannot be empty.")
+
+        with self._connect() as connection:
+
+            cursor = connection.execute(
+                """
+                UPDATE tickets
+                SET
+                    reply_content = ?,
+                    reply_sent_at = datetime('now'),
+                    reply_sent_by = ?,
+                    updated_at = datetime('now'),
+                    ai_reply_state = NULL,
+                    ai_reply_content = NULL,
+                    ai_reply_sources = NULL,
+                    ai_reply_model = NULL,
+                    ai_reply_at = NULL
+                WHERE ticket_id = ?
+                """,
+                (content.strip(), user_id, ticket_id)
+            )
+
+            return cursor.rowcount
 
     # --------------------------------------------------
     # FOLLOW-UP WATCHER

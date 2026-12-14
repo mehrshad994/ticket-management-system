@@ -52,6 +52,17 @@ def enable_auto_triage(client):
     client.app.state.ai_auto_triage = True
 
 
+def enable_auto_reply(client):
+
+    client.app.state.ai_auto_reply = True
+
+
+def enable_both(client):
+
+    enable_auto_triage(client)
+    enable_auto_reply(client)
+
+
 def backdate_ticket(client, ticket_id, hours=48):
     """Make a ticket look untouched for `hours` hours."""
 
@@ -222,6 +233,428 @@ def test_auto_triage_skipped_when_rate_limit_exhausted(
     ).json()
 
     assert payload["ai_suggestion"] is None
+
+
+# --------------------------------------------------
+# SUGGESTED REPLY ON CREATION
+# --------------------------------------------------
+def test_creation_has_no_reply_by_default(client):
+    """With the flag off no draft is queued or stored."""
+
+    response = post_ticket(client, 960)
+
+    assert response.status_code == 201
+    assert response.json().get("ai_reply") is None
+
+    payload = client.get(
+        "/tickets/960",
+        headers=auth_headers(client)
+    ).json()
+
+    assert payload["ai_reply"] is None
+
+
+def test_auto_reply_drafts_after_creation(client):
+
+    enable_auto_reply(client)
+
+    # Background tasks run in the order they were queued;
+    # only the reply flag is on here, so one response.
+    install_fake_llm(
+        client,
+        [
+            LLMResponse(
+                content=(
+                    "We have charged your card but the plan "
+                    "is still inactive; billing is checking "
+                    "the payment now."
+                ),
+                model="fake-model",
+                input_tokens=80,
+                output_tokens=30
+            )
+        ]
+    )
+
+    response = post_ticket(client, 961)
+
+    assert response.status_code == 201
+    assert response.json()["ai_reply"]["state"] == "pending"
+
+    payload = client.get(
+        "/tickets/961",
+        headers=auth_headers(client)
+    ).json()
+
+    reply = payload["ai_reply"]
+
+    assert reply["state"] == "ready"
+    assert "billing is checking" in reply["content"]
+    assert reply["model"] == "fake-model"
+    assert reply["drafted_at"]
+    assert isinstance(reply["sources"], list)
+    assert len(reply["sources"]) >= 1
+
+    runs = client.get(
+        "/ai/runs?operation=auto_reply",
+        headers=auth_headers(client)
+    ).json()
+
+    assert runs["count"] == 1
+    assert runs["items"][0]["success"] is True
+    assert runs["items"][0]["ticket_id"] == 961
+
+
+def test_auto_reply_failure_keeps_ticket(client):
+
+    enable_auto_reply(client)
+
+    install_fake_llm(
+        client,
+        [
+            LLMRequestError(
+                "Model provider error (HTTP 500)"
+            )
+        ]
+    )
+
+    response = post_ticket(client, 962)
+
+    # The customer-facing creation never fails.
+    assert response.status_code == 201
+
+    payload = client.get(
+        "/tickets/962",
+        headers=auth_headers(client)
+    ).json()
+
+    assert payload["ai_reply"]["state"] == "error"
+
+    runs = client.get(
+        "/ai/runs?operation=auto_reply",
+        headers=auth_headers(client)
+    ).json()
+
+    assert runs["count"] == 1
+    assert runs["items"][0]["success"] is False
+
+
+def test_both_background_jobs_queue_together(client):
+
+    enable_both(client)
+
+    # Triage runs first, then the reply draft.
+    install_fake_llm(
+        client,
+        [
+            LLMResponse(
+                content=json.dumps(TRIAGE_DECISION),
+                model="fake-model"
+            ),
+            LLMResponse(
+                content="Drafted first reply for the customer.",
+                model="fake-model"
+            )
+        ]
+    )
+
+    response = post_ticket(client, 963)
+
+    body = response.json()
+
+    assert body["ai_suggestion"]["state"] == "pending"
+    assert body["ai_reply"]["state"] == "pending"
+
+    payload = client.get(
+        "/tickets/963",
+        headers=auth_headers(client)
+    ).json()
+
+    assert payload["ai_suggestion"]["state"] == "ready"
+    assert payload["ai_reply"]["state"] == "ready"
+    assert "Drafted first reply" in payload["ai_reply"]["content"]
+
+    runs = client.get(
+        "/ai/runs?ticket_id=963",
+        headers=auth_headers(client)
+    ).json()
+
+    operations = {r["operation"] for r in runs["items"]}
+
+    assert operations == {"auto_triage", "auto_reply"}
+
+
+def test_dismiss_reply_endpoint(client):
+
+    enable_auto_reply(client)
+
+    install_fake_llm(
+        client,
+        [
+            LLMResponse(
+                content="A reply the agent will not send.",
+                model="fake-model"
+            )
+        ]
+    )
+
+    post_ticket(client, 964)
+
+    headers = auth_headers(client)
+
+    payload = client.get(
+        "/tickets/964",
+        headers=headers
+    ).json()
+
+    assert payload["ai_reply"]["state"] == "ready"
+
+    response = client.delete(
+        "/tickets/964/ai/reply",
+        headers=headers
+    )
+
+    assert response.status_code == 204
+
+    payload = client.get(
+        "/tickets/964",
+        headers=headers
+    ).json()
+
+    assert payload["ai_reply"] is None
+
+
+def test_dismiss_reply_forbidden_for_customers(client):
+
+    create_customer_account(
+        client,
+        customer_id=708,
+        user_id=708
+    )
+
+    headers = auth_headers_as(
+        client,
+        "customer708@example.com",
+        "CustomerPassword123!"
+    )
+
+    response = client.delete(
+        "/tickets/964/ai/reply",
+        headers=headers
+    )
+
+    assert response.status_code == 403
+
+
+def test_manual_status_change_keeps_reply_draft(client):
+
+    # The reply is about what to tell the customer, not
+    # about ticket state: a priority change must not drop it.
+    enable_auto_reply(client)
+
+    install_fake_llm(
+        client,
+        [
+            LLMResponse(
+                content="Still valid after a status change.",
+                model="fake-model"
+            )
+        ]
+    )
+
+    post_ticket(client, 965)
+
+    headers = auth_headers(client)
+
+    client.patch(
+        "/tickets/965/priority",
+        json={"priority": "High"},
+        headers=headers
+    )
+
+    payload = client.get(
+        "/tickets/965",
+        headers=headers
+    ).json()
+
+    assert payload["ai_reply"]["state"] == "ready"
+
+
+# --------------------------------------------------
+# HUMAN-APPROVED DELIVERY TO THE CUSTOMER
+# --------------------------------------------------
+
+def test_send_reply_delivers_and_consumes_draft(client):
+
+    enable_auto_reply(client)
+
+    install_fake_llm(
+        client,
+        [
+            LLMResponse(
+                content="Your payment went through; billing is checking it.",
+                model="fake-model"
+            )
+        ]
+    )
+
+    post_ticket(client, 970)
+
+    headers = auth_headers(client)
+
+    # The operator edits the draft slightly, then sends it.
+    payload = client.get(
+        "/tickets/970",
+        headers=headers
+    ).json()
+
+    content = payload["ai_reply"]["content"]
+
+    response = client.post(
+        "/tickets/970/replies",
+        json={"content": content},
+        headers=headers
+    )
+
+    assert response.status_code == 201
+    assert response.json()["ok"] is True
+
+    payload = client.get(
+        "/tickets/970",
+        headers=headers
+    ).json()
+
+    # Sent reply stored; the draft is consumed.
+    assert payload["reply"]["content"] == content
+    assert payload["reply"]["sent_by"]
+    assert payload["ai_reply"] is None
+
+
+def test_send_reply_requires_non_empty_content(client):
+
+    headers = auth_headers(client)
+    post_ticket(client, 971)
+
+    response = client.post(
+        "/tickets/971/replies",
+        json={"content": "   "},
+        headers=headers
+    )
+
+    assert response.status_code == 422
+
+
+def test_send_reply_forbidden_for_customers(client):
+
+    create_customer_account(
+        client,
+        customer_id=711,
+        user_id=711
+    )
+
+    headers = auth_headers_as(
+        client,
+        "customer711@example.com",
+        "CustomerPassword123!"
+    )
+
+    response = client.post(
+        "/tickets/971/replies",
+        json={"content": "Pretending to be support."},
+        headers=headers
+    )
+
+    assert response.status_code == 403
+
+
+def test_customer_never_sees_internal_ai_state(client):
+
+    # A ticket with a suggestion, a draft and a sent reply:
+    # the customer must only see the last one.
+    create_customer_account(
+        client,
+        customer_id=712,
+        user_id=712
+    )
+
+    enable_both(client)
+
+    install_fake_llm(
+        client,
+        [
+            LLMResponse(
+                content=json.dumps(TRIAGE_DECISION),
+                model="fake-model"
+            ),
+            LLMResponse(
+                content="Draft for the customer.",
+                model="fake-model"
+            )
+        ]
+    )
+
+    post_ticket(client, 972, customer_id=712)
+
+    staff_headers = auth_headers(client)
+
+    client.post(
+        "/tickets/972/replies",
+        json={"content": "Approved and sent to the customer."},
+        headers=staff_headers
+    )
+
+    customer_headers = auth_headers_as(
+        client,
+        "customer712@example.com",
+        "CustomerPassword123!"
+    )
+
+    payload = client.get(
+        "/tickets/972",
+        headers=customer_headers
+    ).json()
+
+    # No internal AI state is exposed - only nulls.
+    assert payload["ai_suggestion"] is None
+    assert payload["ai_reply"] is None
+    assert payload["reply"]["content"] == (
+        "Approved and sent to the customer."
+    )
+
+    # Staff still see their internal working material.
+    staff_payload = client.get(
+        "/tickets/972",
+        headers=staff_headers
+    ).json()
+
+    assert staff_payload["reply"]["content"]
+    assert "ai_suggestion" in staff_payload
+
+
+def test_customer_sees_nothing_before_first_reply(client):
+
+    create_customer_account(
+        client,
+        customer_id=713,
+        user_id=713
+    )
+
+    post_ticket(client, 973, customer_id=713)
+
+    headers = auth_headers_as(
+        client,
+        "customer713@example.com",
+        "CustomerPassword123!"
+    )
+
+    payload = client.get(
+        "/tickets/973",
+        headers=headers
+    ).json()
+
+    assert payload["ai_suggestion"] is None
+    assert payload["ai_reply"] is None
+    assert payload.get("reply") is None
 
 
 # --------------------------------------------------

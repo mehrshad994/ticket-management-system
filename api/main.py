@@ -126,6 +126,11 @@ async def lifespan(app: FastAPI):
         default=True
     )
 
+    app.state.ai_auto_reply = env_flag(
+        "AI_AUTO_REPLY",
+        default=True
+    )
+
     watcher = None
     watcher_task = None
 
