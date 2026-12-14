@@ -22,3 +22,5 @@ logs/
 .DS_Store
 Thumbs.db
 CHATGPT.TXT
+*-shm
+*-wal
