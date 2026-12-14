@@ -112,8 +112,9 @@ pytest -q
 ## AI Features
 
 - Structured triage suggestions, a tool-calling assistant and RAG-based reply drafts, all behind human approval.
+- Event-driven layer: new tickets are triaged automatically in the background (`state: pending → ready`), and a follow-up watcher drafts replies for open tickets without recent activity. Both only produce suggestions/drafts a human applies.
 - LLM provider is swappable through `.env` (`GEMINI_API_KEY` / `OPENROUTER_API_KEY`, `LLM_MODEL`).
-- Every AI call is logged to the `ai_runs` table and exposed to admins at `GET /ai/runs`.
+- Every AI call (manual and automatic) is logged to the `ai_runs` table and exposed to admins at `GET /ai/runs`; watcher drafts at `GET /ai/follow-ups`.
 - Safety design, guardrails and evaluation discipline: [docs/AI_SAFETY.md](docs/AI_SAFETY.md).
 
 ## Project Status

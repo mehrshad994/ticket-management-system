@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 from contextlib import asynccontextmanager
@@ -21,6 +22,11 @@ from storage.sqlite_ai_run_repository import SQLiteAIRunRepository
 from ai.client import LLMClient
 from ai.rag import build_index
 from ai.rate_limit import default_limiter
+from ai.automation import (
+    FollowUpWatcher,
+    env_flag,
+    env_number
+)
 
 from api.routes import router as ticket_router
 from api.auth_routes import router as auth_router
@@ -113,12 +119,59 @@ async def lifespan(app: FastAPI):
     app.state.ai_run_repository = ai_run_repository
     app.state.ai_limiter = default_limiter()
 
+    # Event-driven AI layer: triage new tickets in the
+    # background and draft follow-ups for neglected ones.
+    app.state.ai_auto_triage = env_flag(
+        "AI_AUTO_TRIAGE",
+        default=True
+    )
+
+    watcher = None
+    watcher_task = None
+
+    if (
+        env_flag("AI_WATCHER_ENABLED", default=True)
+        and llm_client is not None
+        and rag_index is not None
+    ):
+
+        watcher = FollowUpWatcher(
+            state=app.state,
+            interval_seconds=env_number(
+                "AI_WATCHER_INTERVAL_SECONDS",
+                300.0,
+                minimum=1.0
+            ),
+            stale_hours=env_number(
+                "AI_STALE_HOURS",
+                24.0
+            ),
+            max_per_tick=int(env_number(
+                "AI_WATCHER_MAX_PER_TICK",
+                3.0,
+                minimum=1.0
+            ))
+        )
+
+        watcher_task = asyncio.create_task(watcher.run())
+
+    app.state.follow_up_watcher = watcher
+
     logger.info(
         "API started with %s ticket(s)",
         manager.get_ticket_count()
     )
 
     yield
+
+    if watcher_task is not None:
+        watcher_task.cancel()
+
+        try:
+            await watcher_task
+
+        except asyncio.CancelledError:
+            pass
 
     if llm_client is not None:
         llm_client.close()

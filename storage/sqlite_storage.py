@@ -1,6 +1,7 @@
 
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from repositories.base import TicketRepository
@@ -15,6 +16,14 @@ from utils.exceptions import (
     DuplicateTicketError,
     TicketNotFoundError
 )
+
+
+def datetime_now() -> str:
+    """UTC timestamp matching SQLite's datetime('now')."""
+
+    return datetime.now(timezone.utc).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
 
 
 class SQLiteStorage(TicketRepository):
@@ -125,8 +134,76 @@ class SQLiteStorage(TicketRepository):
 
             CREATE INDEX IF NOT EXISTS idx_tickets_assigned_agent_id
             ON tickets(assigned_agent_id);
+
+            CREATE TABLE IF NOT EXISTS ai_follow_ups (
+                follow_up_id INTEGER PRIMARY KEY
+                    AUTOINCREMENT,
+
+                ticket_id INTEGER NOT NULL,
+
+                state TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (
+                        state IN (
+                            'pending',
+                            'ready',
+                            'error'
+                        )
+                    ),
+
+                content TEXT,
+
+                error TEXT,
+
+                model TEXT,
+
+                created_at TEXT NOT NULL
+                    DEFAULT (datetime('now')),
+
+                updated_at TEXT NOT NULL
+                    DEFAULT (datetime('now')),
+
+                FOREIGN KEY (ticket_id)
+                    REFERENCES tickets(ticket_id)
+                    ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_follow_ups_ticket
+            ON ai_follow_ups(ticket_id);
             """
             )
+
+            # Migration: columns added after the first release.
+            # SQLite fills existing rows with the DEFAULT value.
+            existing_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(tickets)"
+                )
+            }
+
+            additions = {
+                "created_at": "TEXT NOT NULL DEFAULT ''",
+                "updated_at": "TEXT NOT NULL DEFAULT ''",
+                "ai_suggestion_state": (
+                    "TEXT CHECK (ai_suggestion_state "
+                    "IN ('pending', 'ready', 'error'))"
+                ),
+                "ai_sug_priority": "TEXT",
+                "ai_sug_status": "TEXT",
+                "ai_sug_department": "TEXT",
+                "ai_sug_reasoning": "TEXT",
+                "ai_sug_confidence": "REAL",
+                "ai_sug_model": "TEXT",
+                "ai_sug_at": "TEXT"
+            }
+
+            for column, definition in additions.items():
+
+                if column not in existing_columns:
+                    connection.execute(
+                        "ALTER TABLE tickets "
+                        f"ADD COLUMN {column} {definition}"
+                    )
 
     def _validate_ticket(self, ticket):
 
@@ -322,9 +399,13 @@ class SQLiteStorage(TicketRepository):
                         description,
                         priority,
                         status,
-                        assigned_agent_id
+                        assigned_agent_id,
+                        created_at,
+                        updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?,
+                            datetime('now'),
+                            datetime('now'))
                     """,
                     (
                         ticket.ticket_id,
@@ -355,6 +436,15 @@ class SQLiteStorage(TicketRepository):
                     tickets.description,
                     tickets.priority,
                     tickets.status,
+
+                    tickets.ai_suggestion_state,
+                    tickets.ai_sug_priority,
+                    tickets.ai_sug_status,
+                    tickets.ai_sug_department,
+                    tickets.ai_sug_reasoning,
+                    tickets.ai_sug_confidence,
+                    tickets.ai_sug_model,
+                    tickets.ai_sug_at,
 
                     customers.customer_id,
                     customers.full_name AS customer_name,
@@ -422,7 +512,8 @@ class SQLiteStorage(TicketRepository):
                         description = ?,
                         priority = ?,
                         status = ?,
-                        assigned_agent_id = ?
+                        assigned_agent_id = ?,
+                        updated_at = datetime('now')
                     WHERE ticket_id = ?
                     """,
                     (
@@ -481,7 +572,31 @@ class SQLiteStorage(TicketRepository):
                 department=row["agent_department"]
             )
 
+        ticket.ai_suggestion = self._row_to_suggestion(row)
+
         return ticket
+
+    def _row_to_suggestion(self, row):
+        """Build the stored AI triage suggestion payload."""
+
+        state = row["ai_suggestion_state"]
+
+        if state is None:
+            return None
+
+        if state != "ready":
+            return {"state": state}
+
+        return {
+            "state": "ready",
+            "priority": row["ai_sug_priority"],
+            "status": row["ai_sug_status"],
+            "department": row["ai_sug_department"],
+            "reasoning": row["ai_sug_reasoning"],
+            "confidence": row["ai_sug_confidence"],
+            "model": row["ai_sug_model"],
+            "suggested_at": row["ai_sug_at"]
+        }
 
     def _fetch_tickets(self, where_clause="", parameters=()):
 
@@ -492,6 +607,15 @@ class SQLiteStorage(TicketRepository):
                 tickets.description,
                 tickets.priority,
                 tickets.status,
+
+                tickets.ai_suggestion_state,
+                tickets.ai_sug_priority,
+                tickets.ai_sug_status,
+                tickets.ai_sug_department,
+                tickets.ai_sug_reasoning,
+                tickets.ai_sug_confidence,
+                tickets.ai_sug_model,
+                tickets.ai_sug_at,
 
                 customers.customer_id,
                 customers.full_name AS customer_name,
@@ -660,6 +784,15 @@ class SQLiteStorage(TicketRepository):
                     tickets.priority,
                     tickets.status,
 
+                    tickets.ai_suggestion_state,
+                    tickets.ai_sug_priority,
+                    tickets.ai_sug_status,
+                    tickets.ai_sug_department,
+                    tickets.ai_sug_reasoning,
+                    tickets.ai_sug_confidence,
+                    tickets.ai_sug_model,
+                    tickets.ai_sug_at,
+
                     customers.customer_id,
                     customers.full_name AS customer_name,
                     customers.email AS customer_email,
@@ -759,3 +892,237 @@ class SQLiteStorage(TicketRepository):
     def load(self):
 
         return self._fetch_tickets()
+
+    # --------------------------------------------------
+    # AUTOMATIC AI TRIAGE SUGGESTIONS
+    # --------------------------------------------------
+
+    def _set_suggestion_fields(self, connection, ticket_id, values):
+
+        cursor = connection.execute(
+            """
+            UPDATE tickets
+            SET
+                ai_suggestion_state = ?,
+                ai_sug_priority = ?,
+                ai_sug_status = ?,
+                ai_sug_department = ?,
+                ai_sug_reasoning = ?,
+                ai_sug_confidence = ?,
+                ai_sug_model = ?,
+                ai_sug_at = ?
+            WHERE ticket_id = ?
+            """,
+            (*values, ticket_id)
+        )
+
+        return cursor.rowcount
+
+    def set_ai_suggestion_pending(self, ticket_id):
+        """Mark a ticket as being triaged in the background."""
+
+        with self._connect() as connection:
+
+            return self._set_suggestion_fields(
+                connection,
+                ticket_id,
+                ("pending", None, None, None, None,
+                 None, None, datetime_now())
+            )
+
+    def save_ai_suggestion(self, ticket_id, suggestion, model):
+        """Persist a completed background triage suggestion."""
+
+        with self._connect() as connection:
+
+            return self._set_suggestion_fields(
+                connection,
+                ticket_id,
+                (
+                    "ready",
+                    suggestion.get("priority"),
+                    suggestion.get("status"),
+                    suggestion.get("department"),
+                    suggestion.get("reasoning"),
+                    suggestion.get("confidence"),
+                    model,
+                    datetime_now()
+                )
+            )
+
+    def set_ai_suggestion_error(self, ticket_id):
+        """Record that a background triage attempt failed."""
+
+        with self._connect() as connection:
+
+            return self._set_suggestion_fields(
+                connection,
+                ticket_id,
+                ("error", None, None, None, None,
+                 None, None, datetime_now())
+            )
+
+    def clear_ai_suggestion(self, ticket_id):
+        """Drop a suggestion (applied, outdated or refused)."""
+
+        with self._connect() as connection:
+
+            return self._set_suggestion_fields(
+                connection,
+                ticket_id,
+                (None, None, None, None, None,
+                 None, None, None)
+            )
+
+    # --------------------------------------------------
+    # FOLLOW-UP WATCHER
+    # --------------------------------------------------
+
+    def get_stale_open_ticket_ids(self, stale_hours=0, limit=3):
+        """Open tickets with no recent activity and no draft yet.
+
+        Tickets are ordered by priority so the most urgent
+        customer hears back first. An existing follow-up row
+        (in any state) means the ticket is already handled.
+        """
+
+        if stale_hours <= 0:
+            cutoff = "datetime('now')"
+        else:
+            cutoff = (
+                f"datetime('now', '-{int(stale_hours)} hours')"
+            )
+
+        with self._connect() as connection:
+
+            rows = connection.execute(
+                f"""
+                SELECT tickets.ticket_id
+                FROM tickets
+                WHERE tickets.status IN ('Open', 'In Progress')
+                  AND tickets.updated_at < {cutoff}
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM ai_follow_ups
+                      WHERE ai_follow_ups.ticket_id
+                            = tickets.ticket_id
+                  )
+                ORDER BY
+                    CASE tickets.priority
+                        WHEN 'Urgent' THEN 0
+                        WHEN 'High' THEN 1
+                        WHEN 'Medium' THEN 2
+                        ELSE 3
+                    END,
+                    tickets.updated_at ASC,
+                    tickets.ticket_id ASC
+                LIMIT ?
+                """,
+                (int(limit),)
+            ).fetchall()
+
+        return [row["ticket_id"] for row in rows]
+
+    def ensure_follow_up_pending(self, ticket_id):
+        """Queue a follow-up draft unless one already exists."""
+
+        with self._connect() as connection:
+
+            existing = connection.execute(
+                """
+                SELECT follow_up_id
+                FROM ai_follow_ups
+                WHERE ticket_id = ?
+                """,
+                (ticket_id,)
+            ).fetchone()
+
+            if existing is not None:
+                return False
+
+            connection.execute(
+                """
+                INSERT INTO ai_follow_ups (
+                    ticket_id,
+                    state,
+                    updated_at
+                )
+                VALUES (?, 'pending', datetime('now'))
+                """,
+                (ticket_id,)
+            )
+
+            return True
+
+    def save_follow_up(self, ticket_id, content, model):
+        """Store the drafted follow-up reply."""
+
+        with self._connect() as connection:
+
+            connection.execute(
+                """
+                UPDATE ai_follow_ups
+                SET
+                    state = 'ready',
+                    content = ?,
+                    model = ?,
+                    error = NULL,
+                    updated_at = datetime('now')
+                WHERE ticket_id = ?
+                """,
+                (content, model, ticket_id)
+            )
+
+    def fail_follow_up(self, ticket_id, error):
+        """Record a failed follow-up draft attempt."""
+
+        with self._connect() as connection:
+
+            connection.execute(
+                """
+                UPDATE ai_follow_ups
+                SET
+                    state = 'error',
+                    error = ?,
+                    updated_at = datetime('now')
+                WHERE ticket_id = ?
+                """,
+                (str(error)[:500], ticket_id)
+            )
+
+    def list_follow_ups(self, limit=50):
+        """Follow-up drafts joined with their ticket."""
+
+        if not isinstance(limit, int) or limit < 1:
+            raise ValueError(
+                "limit must be a positive integer."
+            )
+
+        with self._connect() as connection:
+
+            rows = connection.execute(
+                """
+                SELECT
+                    ai_follow_ups.follow_up_id,
+                    ai_follow_ups.ticket_id,
+                    ai_follow_ups.state,
+                    ai_follow_ups.content,
+                    ai_follow_ups.error,
+                    ai_follow_ups.model,
+                    ai_follow_ups.created_at,
+                    ai_follow_ups.updated_at,
+
+                    tickets.subject,
+                    tickets.priority,
+                    tickets.status
+                FROM ai_follow_ups
+                INNER JOIN tickets
+                    ON tickets.ticket_id
+                       = ai_follow_ups.ticket_id
+                ORDER BY ai_follow_ups.follow_up_id DESC
+                LIMIT ?
+                """,
+                (int(limit),)
+            ).fetchall()
+
+        return [dict(row) for row in rows]

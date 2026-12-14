@@ -67,9 +67,11 @@
           </form>
         </section>
         <section id="aiSection" class="panel hidden">
-          <div class="panel-head"><div><h2>AI insights</h2><p>Every triage, assistant and draft-reply call, with tokens, latency and errors.</p></div></div>
+          <div class="panel-head"><div><h2>AI insights</h2><p>Every triage, assistant, draft-reply and background run, with tokens, latency and errors.</p></div></div>
           <div id="aiStats" class="stats"></div>
           <div class="table-scroll"><table><thead><tr><th>WHEN</th><th>OPERATION</th><th>TICKET</th><th>MODEL</th><th>RESULT</th><th>TOKENS IN/OUT</th><th>LATENCY</th></tr></thead><tbody id="aiRunRows"><tr><td colspan="7" class="empty">Loading AI runs...</td></tr></tbody></table></div>
+          <div class="panel-head followup-head"><div><h2>Follow-up drafts</h2><p>Written automatically by the watcher for open tickets without recent activity — a human reviews and sends them.</p></div></div>
+          <div class="table-scroll"><table><thead><tr><th>TICKET</th><th>PRIORITY</th><th>STATE</th><th>DRAFT</th><th>CREATED</th><th>ACTION</th></tr></thead><tbody id="followUpRows"><tr><td colspan="6" class="empty">Loading follow-ups...</td></tr></tbody></table></div>
         </section>
         <footer>NovaStore Support OS <span>•</span> Live API workspace</footer>
       </div>

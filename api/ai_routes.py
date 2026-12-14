@@ -15,7 +15,8 @@ from models.enums import UserRole
 
 from api.schemas import (
     AIRunListResponse,
-    AIRunSummaryResponse
+    AIRunSummaryResponse,
+    FollowUpListResponse
 )
 
 
@@ -91,3 +92,39 @@ def ai_run_summary(
     repository = get_run_repository(request)
 
     return repository.summary()
+
+
+@router.get(
+    "/follow-ups",
+    response_model=FollowUpListResponse
+)
+def list_follow_ups(
+    request: Request,
+    limit: int = Query(50, ge=1, le=200),
+    current_user: User = Depends(
+        require_roles(UserRole.ADMIN)
+    )
+):
+    """Drafts produced automatically by the follow-up watcher."""
+
+    storage = getattr(request.app.state, "storage", None)
+
+    if storage is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Storage is not configured."
+        )
+
+    try:
+        items = storage.list_follow_ups(limit=limit)
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error)
+        ) from error
+
+    return {
+        "items": items,
+        "count": len(items)
+    }

@@ -9,7 +9,8 @@ const S = {
   tickets: [],
   active: null,
   timer: null,
-  view: "overview"
+  view: "overview",
+  followUps: []
 };
 const $ = id => document.getElementById(id);
 const role = () => S.user?.role || "";
@@ -146,11 +147,13 @@ async function loadTickets() {
 }
 async function loadAiRuns() {
   $("aiRunRows").innerHTML = '<tr><td colspan="7" class="empty">Loading AI runs...</td></tr>';
+  $("followUpRows").innerHTML = '<tr><td colspan="6" class="empty">Loading follow-ups...</td></tr>';
   $("aiStats").innerHTML = "";
   try {
-    const [summary, runs] = await Promise.all([
+    const [summary, runs, followUps] = await Promise.all([
       request("/ai/runs/summary"),
-      request("/ai/runs?limit=50")
+      request("/ai/runs?limit=50"),
+      request("/ai/follow-ups").catch(() => ({ items: [], count: 0 }))
     ]);
     const cards = [
       ["Total AI runs", summary.total_runs, "✦", "All operations"],
@@ -173,10 +176,57 @@ async function loadAiRuns() {
       </tr>`).join("");
     $("aiRunRows").innerHTML = rows ||
       '<tr><td colspan="7" class="empty">No AI calls recorded yet.</td></tr>';
+
+    renderFollowUps(followUps.items || []);
   } catch (e) {
     $("aiRunRows").innerHTML = `<tr><td colspan="7" class="empty">${esc(e.message)}</td></tr>`;
+    $("followUpRows").innerHTML = `<tr><td colspan="6" class="empty">${esc(e.message)}</td></tr>`;
   }
 }
+
+// --------------------------------------------------
+// FOLLOW-UP DRAFTS (watcher output)
+// --------------------------------------------------
+
+function fuStatePill(state) {
+  if (state === "ready") return pill("Ready", "status");
+  if (state === "pending") return pill("Pending", "status");
+  return pill("Error", "status");
+}
+
+function renderFollowUps(items) {
+  S.followUps = items;
+  if (!items.length) {
+    $("followUpRows").innerHTML =
+      '<tr><td colspan="6" class="empty">No follow-up drafts yet — the watcher creates one for every open ticket without recent activity.</td></tr>';
+    return;
+  }
+  $("followUpRows").innerHTML = items.map((f, i) => `
+    <tr data-id="${Number(f.ticket_id)}">
+      <td><span class="id">#${Number(f.ticket_id)}</span><div class="subject">${esc(f.subject)}</div></td>
+      <td>${pill(f.priority, "priority")}</td>
+      <td>${fuStatePill(f.state)}</td>
+      <td><div class="fu-content">${esc((f.content || f.error || "—").replace(/\s+/g, " ").slice(0, 160))}</div></td>
+      <td>${esc((f.created_at || "").replace("T", " "))}</td>
+      <td>${f.state === "ready" ? `<button class="secondary fu-copy" data-i="${i}">Copy</button>` : ""}</td>
+    </tr>`).join("");
+}
+
+$("followUpRows").onclick = async e => {
+  const b = e.target.closest(".fu-copy");
+  if (b) {
+    e.stopPropagation();
+    const content = (S.followUps || [])[Number(b.dataset.i)]?.content || "";
+    try {
+      await navigator.clipboard.writeText(content);
+      b.textContent = "Copied ✓";
+    } catch { b.textContent = "Select & copy"; }
+    setTimeout(() => (b.textContent = "Copy"), 1500);
+    return;
+  }
+  const tr = e.target.closest("[data-id]");
+  if (tr) openTicket(tr.dataset.id);
+};
 
 function renderTickets() {
   const c = { open: 0, progress: 0, resolved: 0, closed: 0 };
@@ -195,7 +245,7 @@ function renderTickets() {
     $("ticketRows").innerHTML = '<tr><td colspan="6" class="empty">No requests found for these filters.</td></tr>';
     return;
   }
-  $("ticketRows").innerHTML = S.tickets.map(t => `<tr data-id="${Number(t.ticket_id)}"><td><span class="id">#${Number(t.ticket_id)}</span><div class="subject">${esc(t.subject)}</div></td><td>${esc(t.customer?.full_name || "—")}<div class="minor">${esc(t.customer?.email || "")}</div></td><td>${pill(t.priority, "priority")}</td><td>${pill(t.status, "status")}</td><td>${esc(t.assigned_agent?.full_name || "Unassigned")}</td><td>›</td></tr>`).join("");
+  $("ticketRows").innerHTML = S.tickets.map(t => `<tr data-id="${Number(t.ticket_id)}"><td><span class="id">#${Number(t.ticket_id)}</span><div class="subject">${esc(t.subject)}${t.ai_suggestion?.state === "ready" ? '<span class="ai-flag" title="AI triage suggestion ready — open to review">✦</span>' : ""}</div></td><td>${esc(t.customer?.full_name || "—")}<div class="minor">${esc(t.customer?.email || "")}</div></td><td>${pill(t.priority, "priority")}</td><td>${pill(t.status, "status")}</td><td>${esc(t.assigned_agent?.full_name || "Unassigned")}</td><td>›</td></tr>`).join("");
 }
 function detail(label, value, full = false) { return `<div class="detail ${full ? "full" : ""}"><label>${esc(label)}</label><p>${esc(value || "—")}</p></div>`; }
 async function openTicket(id) {
@@ -209,6 +259,7 @@ async function openTicket(id) {
     $("details").innerHTML = detail("Subject", t.subject) + detail("Customer", t.customer?.full_name) + detail("Email", t.customer?.email) + detail("Priority", t.priority) + detail("Status", t.status) + detail("Assigned agent", t.assigned_agent?.full_name || "Unassigned") + detail("Description", t.description, true);
     renderActions(t);
     $("ticketModal").classList.remove("hidden");
+    maybeShowAiSuggestion(t);
   } catch (e) { notice(e.message); }
 }
 function renderActions(t) {
@@ -267,26 +318,94 @@ async function runAiTriage() {
   aiPanelShow('<div class="ai-head"><span class="ai-badge">AI TRIAGE</span></div><p class="ai-loading">Analyzing this ticket with the model…</p>');
   try {
     const d = await request(`/tickets/${t.ticket_id}/ai/triage`, { method: "POST" });
-    S.aiTriage = d;
-    const changed = (cur, sug) => cur !== sug ? ` <span class="minor">(now: ${esc(cur)})</span>` : "";
-    aiPanelShow(`
-      <div class="ai-head"><span class="ai-badge">AI TRIAGE</span><span class="ai-model">${esc(d.model)} · ${Math.round(d.confidence * 100)}% confidence</span></div>
-      <div class="ai-grid">
-        <div class="ai-cell"><label>SUGGESTED PRIORITY</label><p>${pill(d.suggested_priority, "priority")}${changed(d.current_priority, d.suggested_priority)}</p></div>
-        <div class="ai-cell"><label>SUGGESTED STATUS</label><p>${pill(d.suggested_status, "status")}${changed(d.current_status, d.suggested_status)}</p></div>
-        <div class="ai-cell"><label>DEPARTMENT</label><p>${esc(d.department)}</p></div>
-        <div class="ai-cell"><label>CURRENT PRIORITY</label><p>${pill(d.current_priority, "priority")}</p></div>
-      </div>
-      <p class="ai-reasoning">${esc(d.reasoning)}</p>
-      <div class="ai-actions"><button id="aiApply" class="primary">Apply suggestions</button><button id="aiDismiss" class="secondary">Dismiss</button></div>
-      <p id="aiMessage" class="action-message"></p>`);
-    $("aiApply").onclick = applyAiTriage;
-    $("aiDismiss").onclick = () => $("aiPanel").classList.add("hidden");
+    renderTriagePanel(d);
   } catch (e) {
     aiPanelError("AI TRIAGE", e.message);
   } finally {
     b.disabled = false;
   }
+}
+
+function renderTriagePanel(d) {
+  S.aiTriage = d;
+  const changed = (cur, sug) => cur !== sug ? ` <span class="minor">(now: ${esc(cur)})</span>` : "";
+  const badge = d.auto ? "AI TRIAGE · AUTO" : "AI TRIAGE";
+  const meta = `${esc(d.model)} · ${Math.round(d.confidence * 100)}% confidence${d.auto ? " · background run" : ""}`;
+  aiPanelShow(`
+    <div class="ai-head"><span class="ai-badge">${badge}</span><span class="ai-model">${meta}</span></div>
+    <div class="ai-grid">
+      <div class="ai-cell"><label>SUGGESTED PRIORITY</label><p>${pill(d.suggested_priority, "priority")}${changed(d.current_priority, d.suggested_priority)}</p></div>
+      <div class="ai-cell"><label>SUGGESTED STATUS</label><p>${pill(d.suggested_status, "status")}${changed(d.current_status, d.suggested_status)}</p></div>
+      <div class="ai-cell"><label>DEPARTMENT</label><p>${esc(d.department)}</p></div>
+      <div class="ai-cell"><label>CURRENT PRIORITY</label><p>${pill(d.current_priority, "priority")}</p></div>
+    </div>
+    <p class="ai-reasoning">${esc(d.reasoning)}</p>
+    <div class="ai-actions"><button id="aiApply" class="primary">Apply suggestions</button><button id="aiDismiss" class="secondary">Dismiss</button></div>
+    <p id="aiMessage" class="action-message"></p>`);
+  $("aiApply").onclick = applyAiTriage;
+  $("aiDismiss").onclick = async () => {
+    if (d.auto) await forgetAiSuggestion(d.ticket_id);
+    $("aiPanel").classList.add("hidden");
+  };
+}
+
+async function forgetAiSuggestion(ticketId) {
+  if (!ticketId) return;
+  try {
+    await request(`/tickets/${ticketId}/ai/suggestion`, { method: "DELETE" });
+    if (S.active && S.active.ticket_id === ticketId) S.active.ai_suggestion = null;
+  } catch { /* the suggestion can be re-dismissed later */ }
+}
+
+// --------------------------------------------------
+// BACKGROUND (AUTO) TRIAGE DISPLAY
+// --------------------------------------------------
+
+function maybeShowAiSuggestion(t) {
+  if (!isStaff()) return;
+  const s = t.ai_suggestion;
+  if (!s) return;
+  if (s.state === "ready") showStoredTriage(t, s);
+  else if (s.state === "pending") showPendingSuggestion(t);
+  // "error": keep quiet; the manual buttons still work.
+}
+
+function showStoredTriage(t, s) {
+  renderTriagePanel({
+    ticket_id: t.ticket_id,
+    suggested_priority: s.priority,
+    suggested_status: s.status,
+    department: s.department,
+    reasoning: s.reasoning,
+    confidence: s.confidence,
+    model: s.model || "auto-triage",
+    current_priority: t.priority,
+    current_status: t.status,
+    auto: true
+  });
+}
+
+function showPendingSuggestion(t) {
+  aiPanelShow('<div class="ai-head"><span class="ai-badge">AI TRIAGE · AUTO</span><span class="ai-model">background run</span></div><p class="ai-loading">✨ The AI is triaging this ticket in the background…</p>');
+  let tries = 0;
+  const stillOpen = () =>
+    !$("ticketModal").classList.contains("hidden") &&
+    S.active && S.active.ticket_id === t.ticket_id;
+  const poll = async () => {
+    tries++;
+    if (!stillOpen()) return;
+    try {
+      const fresh = await request(`/tickets/${t.ticket_id}`);
+      if (!stillOpen()) return;
+      S.active = fresh;
+      const s = fresh.ai_suggestion;
+      if (s && s.state === "ready") return showStoredTriage(fresh, s);
+      if (s && s.state === "error") return $("aiPanel").classList.add("hidden");
+      if (tries < 6) setTimeout(poll, 2000);
+      else $("aiPanel").classList.add("hidden");
+    } catch { /* transient: try again on the next tick */ }
+  };
+  setTimeout(poll, 2000);
 }
 
 async function applyAiTriage() {
@@ -297,7 +416,11 @@ async function applyAiTriage() {
   $("actionStatus").value = d.suggested_status;
   $("actionPriority").value = d.suggested_priority;
   await saveChanges();
-  if (!$("ticketModal").classList.contains("hidden")) b.disabled = false;
+  const applied = $("ticketModal").classList.contains("hidden");
+  // The ticket changed (or already matched): drop the
+  // stored suggestion so it never re-appears.
+  if (d.auto && applied) await forgetAiSuggestion(d.ticket_id);
+  if (!applied) b.disabled = false;
 }
 
 async function runAiDraftReply() {
@@ -391,6 +514,9 @@ $("createForm").onsubmit = async e => {
     $("createForm").reset();
     notice("Ticket submitted successfully.", "success");
     setView("overview");
+    // Open the new ticket so the background AI triage can
+    // be watched live (hint → suggestion → Apply).
+    openTicket(body.ticket_id);
   } catch (err) { $("createError").textContent = err.message; }
   finally { b.disabled = false; }
 };

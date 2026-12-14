@@ -34,6 +34,39 @@ reach the database only when a staff member clicks *Apply*
 in the frontend, and draft replies reach customers only when
 a human copies/sends them (human-in-the-loop).
 
+## Autonomous layer (event-driven)
+
+Two background features run without a click, but they follow
+the same rule: **the model only ever writes a suggestion or
+a draft, never ticket state**.
+
+| Feature | Trigger | What it writes | What it never does |
+|---------|---------|----------------|--------------------|
+| Auto-triage (`ai/automation.auto_triage_ticket`) | `POST /tickets/` → FastAPI `BackgroundTasks` | `ai_suggestion_*` columns on the ticket + one `ai_runs` row (`operation=auto_triage`) | Never changes priority/status; the response returns `state: "pending"` immediately and never blocks on the model |
+| Follow-up watcher (`ai/automation.FollowUpWatcher`) | Periodic loop started in lifespan (`AI_WATCHER_INTERVAL_SECONDS`, default 300s) | One row in `ai_follow_ups` + one `ai_runs` row (`operation=follow_up`) | Never sends anything; one draft per ticket ever, so a failing model cannot burn quota |
+
+Controls (environment variables):
+
+- `AI_AUTO_TRIAGE` (default `true`) - triage new tickets
+  in the background.
+- `AI_WATCHER_ENABLED` (default `true`), 
+  `AI_WATCHER_INTERVAL_SECONDS` (default `300`),
+  `AI_STALE_HOURS` (default `24`, `0` = any open ticket),
+  `AI_WATCHER_MAX_PER_TICK` (default `3`).
+
+Safety properties:
+
+- Both operations charge the **creator's/user's** rate-limit
+  bucket; bulk ticket creation cannot farm model calls.
+- A stored suggestion is cleared as soon as a human edits
+  priority/status (`PATCH`) or dismisses it
+  (`DELETE /tickets/{id}/ai/suggestion`), so a stale
+  suggestion can never be applied over newer human intent.
+- Model failures become `state: "error"` on the ticket or
+  the follow-up row; the ticket itself is never affected
+  and the error is recorded in `ai_runs`.
+- `GET /ai/follow-ups` is Admin-only.
+
 ## Authorization
 
 - AI tools mirror `api/routes.get_accessible_ticket`:
@@ -59,9 +92,12 @@ a human copies/sends them (human-in-the-loop).
 
 ## Observability
 
-Every triage, assistant and draft-reply call is written to
-the `ai_runs` table: operation, ticket, user, model, success,
-error, tokens in/out, latency, agent steps and tool calls.
+Every triage, assistant, draft-reply, auto-triage and
+follow-up call is written to the `ai_runs` table:
+operation, ticket, user, model, success, error, tokens
+in/out, latency, agent steps and tool calls. Background
+operations use `user_id = NULL` for the watcher and the
+creating user for auto-triage.
 
 - `GET /ai/runs?limit=&operation=&ticket_id=` - recent runs
 - `GET /ai/runs/summary` - totals, error rate, token usage

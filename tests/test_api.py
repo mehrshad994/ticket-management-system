@@ -97,12 +97,18 @@ def client(tmp_path, monkeypatch):
         )
     )
 
+    # The autonomous AI layer (background triage + follow-up
+    # watcher) is off by default in tests; tests that cover
+    # it switch it on explicitly.
+    monkeypatch.setenv("AI_WATCHER_ENABLED", "false")
+
     with TestClient(api_main.app) as test_client:
 
         # Default stand-in: the suite must pass with no
         # .env and no API key (as in CI). Tests that need a
         # model call install their own scripted responses.
         test_client.app.state.llm_client = FakeLLM()
+        test_client.app.state.ai_auto_triage = False
 
         password_service = test_client.app.state.password_service
 

@@ -78,6 +78,10 @@ class Ticket:
         self._status = status
         self._assigned_agent = None
 
+        # Set by storage when a background AI triage
+        # suggestion exists for this ticket (None otherwise).
+        self.ai_suggestion = None
+
     @property
     def status(self):
         return self._status

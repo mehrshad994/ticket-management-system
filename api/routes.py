@@ -11,7 +11,8 @@ from fastapi import (
     Query,
     status,
     Depends,
-    HTTPException
+    HTTPException,
+    BackgroundTasks
 )
 
 from api.dependencies import (
@@ -29,6 +30,7 @@ from models.enums import (
 from ai.triage import triage_ticket as run_triage
 from ai.agent import TicketAgent
 from ai.rag import draft_reply as run_draft_reply
+from ai.automation import auto_triage_ticket
 
 from utils.exceptions import LLMError
 
@@ -166,8 +168,35 @@ def elapsed_ms(started_at: float) -> int:
     return int((time.perf_counter() - started_at) * 1000)
 
 
+def clear_stale_suggestion(request: Request, ticket):
+    """A manual change makes any stored suggestion stale."""
+
+    if getattr(ticket, "ai_suggestion", None) is None:
+        return
+
+    try:
+        request.app.state.storage.clear_ai_suggestion(
+            ticket.ticket_id
+        )
+
+    except Exception:
+        logger.warning(
+            "Failed to clear AI suggestion for ticket=%s",
+            ticket.ticket_id,
+            exc_info=True
+        )
+
+    ticket.ai_suggestion = None
+
+
 def serialize_ticket(ticket):
-    return ticket.get_details()
+    details = ticket.get_details()
+
+    # Background AI triage suggestion, when one exists.
+    if getattr(ticket, "ai_suggestion", None) is not None:
+        details["ai_suggestion"] = ticket.ai_suggestion
+
+    return details
 
 
 def get_accessible_ticket(
@@ -215,6 +244,7 @@ def get_accessible_ticket(
 def create_ticket(
     ticket_data: TicketCreate,
     request: Request,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user)
 ):
 
@@ -260,6 +290,29 @@ def create_ticket(
         description=ticket_data.description,
         priority=ticket_data.priority
     )
+
+    # Event-driven AI: triage the new ticket in the
+    # background so a suggestion is ready before anyone
+    # opens it. The response is never blocked or failed
+    # by the model call.
+    if (
+        getattr(request.app.state, "ai_auto_triage", False)
+        and getattr(request.app.state, "llm_client", None)
+        is not None
+    ):
+
+        request.app.state.storage.set_ai_suggestion_pending(
+            ticket.ticket_id
+        )
+
+        ticket.ai_suggestion = {"state": "pending"}
+
+        background_tasks.add_task(
+            auto_triage_ticket,
+            request.app,
+            ticket.ticket_id,
+            current_user.user_id
+        )
 
     return serialize_ticket(ticket)
 
@@ -395,6 +448,8 @@ def update_ticket_status(
         data.status
     )
 
+    clear_stale_suggestion(request, ticket)
+
     return serialize_ticket(ticket)
 
 
@@ -430,6 +485,8 @@ def update_ticket_priority(
         ticket_id,
         data.priority
     )
+
+    clear_stale_suggestion(request, ticket)
 
     return serialize_ticket(ticket)
 
@@ -603,6 +660,39 @@ def triage_ticket(
         "output_tokens": result.output_tokens,
         "latency_ms": result.latency_ms
     }
+
+
+# --------------------------------------------------
+# AI: DISMISS AUTO-TRIAGE SUGGESTION
+# --------------------------------------------------
+
+@router.delete(
+    "/{ticket_id}/ai/suggestion",
+    status_code=status.HTTP_204_NO_CONTENT
+)
+def dismiss_ai_suggestion(
+    ticket_id: int,
+    request: Request,
+    current_user: User = Depends(
+        require_roles(
+            UserRole.ADMIN,
+            UserRole.AGENT
+        )
+    )
+):
+    """Drop a stored background suggestion (human said no)."""
+
+    manager = get_manager(request)
+
+    ticket = get_accessible_ticket(
+        manager,
+        ticket_id,
+        current_user
+    )
+
+    clear_stale_suggestion(request, ticket)
+
+    return None
 
 
 # --------------------------------------------------

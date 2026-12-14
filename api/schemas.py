@@ -79,6 +79,24 @@ class TicketPriorityUpdate(BaseModel):
 # TICKET RESPONSE SCHEMA
 # --------------------------------------------------
 
+class AITriageSuggestion(BaseModel):
+    """Background AI triage result attached to a ticket."""
+
+    state: str = Field(
+        description=(
+            "'pending' (being computed), 'ready' "
+            "(review and apply) or 'error'."
+        )
+    )
+    priority: TicketPriority | None = None
+    status: TicketStatus | None = None
+    department: str | None = None
+    reasoning: str | None = None
+    confidence: float | None = None
+    model: str | None = None
+    suggested_at: str | None = None
+
+
 class TicketResponse(BaseModel):
 
     ticket_id: int
@@ -88,6 +106,7 @@ class TicketResponse(BaseModel):
     priority: TicketPriority
     status: TicketStatus
     assigned_agent: SupportAgentResponse | None = None
+    ai_suggestion: AITriageSuggestion | None = None
 
 
 # --------------------------------------------------
@@ -256,3 +275,28 @@ class AIRunSummaryResponse(BaseModel):
     total_input_tokens: int
     total_output_tokens: int
     operations: dict[str, AIRunOperationSummary]
+
+
+# --------------------------------------------------
+# FOLLOW-UP WATCHER SCHEMAS
+# --------------------------------------------------
+
+class FollowUpResponse(BaseModel):
+
+    follow_up_id: int
+    ticket_id: int
+    state: str
+    content: str | None
+    error: str | None
+    model: str | None
+    created_at: str
+    updated_at: str
+    subject: str
+    priority: TicketPriority
+    status: TicketStatus
+
+
+class FollowUpListResponse(BaseModel):
+
+    items: list[FollowUpResponse]
+    count: int
