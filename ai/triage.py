@@ -40,17 +40,20 @@ Guidelines:
 - "Urgent": outages, security issues, money taken without
   delivery, ALL or most users blocked.
 - "High": major feature broken, data loss, or a single
-  user locked out with no workaround at all.
+  user locked out with no self-service way back in - no
+  reset email arrives, no backup codes - even if an agent
+  could verify identity manually.
 - "Medium": bugs that break functionality - crashes,
   errors, blank screens, failed operations or severe
   slowness - even when a workaround exists. Also normal
   questions with a workaround, including a locked-out user
   who still has a way in.
-- "Low": cosmetic issues, questions and feature requests,
-  and quality annoyances that never break anything: typos,
-  clutter, or off-topic search results the user simply
-  browses around. If the product crashes, shows an error
-  or a blank screen, the priority is at least Medium.
+- "Low": cosmetic issues, feature requests, simple how-to
+  questions (even about login or passwords), and quality
+  annoyances that never break anything: typos, clutter, or
+  off-topic search results the user simply browses around.
+  If the product crashes, shows an error or a blank
+  screen, the priority is at least Medium.
 - If the ticket text clearly shows the problem is already
   solved, use status "Resolved" (or "Closed" when the
   customer closed it) and priority "Low".

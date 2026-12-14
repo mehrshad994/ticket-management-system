@@ -322,3 +322,18 @@ def test_draft_reply_as_dict():
     assert isinstance(payload["sources"], list)
     assert isinstance(payload["retrieved"], list)
     assert payload["model"] == "fake-model"
+
+
+def test_draft_reply_keeps_only_cited_sources():
+
+    client = FakeLLMClient(
+        "Refunds take 5 to 10 days. [Refunds and Billing]"
+    )
+
+    index = build_index(KNOWLEDGE_DIR)
+
+    draft = draft_reply(client, sample_ticket(), index)
+
+    # Several chunks were retrieved but only one cited.
+    assert len(draft.retrieved) > 1
+    assert draft.sources == ["Refunds and Billing"]

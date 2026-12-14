@@ -437,6 +437,16 @@ def draft_reply(client, ticket, index, k: int = 4) -> ReplyDraft:
         if chunk.title not in sources:
             sources.append(chunk.title)
 
+    # Only keep sources the model actually cited; fall back
+    # to everything retrieved when it cited nothing.
+    cited = [
+        title for title in sources
+        if f"[{title}]" in reply
+    ]
+
+    if cited:
+        sources = cited
+
     return ReplyDraft(
         reply=reply,
         sources=sources,
