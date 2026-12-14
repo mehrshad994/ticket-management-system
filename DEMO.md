@@ -83,13 +83,25 @@ python -m pytest -q
 ### ۷. 🤖 AI Assistant با tool call (۱ دقیقه)
 - دکمه‌ی UI ندارد؛ از کنسول مرورگر (F12) اجرا کن:
 ```js
-fetch("/tickets/880002/ai/assistant",{
-  method:"POST",
-  headers:{"Content-Type":"application/json",
-    "Authorization":"Bearer "+sessionStorage.getItem("novastore_token")},
-  body:JSON.stringify({instruction:"Summarize this ticket in one sentence for the assigned agent."})
-}).then(r=>r.json()).then(d=>{console.log("ANSWER:",d.content);console.log("STEPS:",d.steps,"TOOLS:",d.tool_executions)})
+(async () => {
+  const res = await fetch("/tickets/880002/ai/assistant", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": "Bearer " + sessionStorage.getItem("novastore_token")
+    },
+    body: JSON.stringify({instruction: "Summarize this ticket in one sentence for the assigned agent."})
+  });
+  const d = await res.json();
+  console.log("ANSWER:", d.content);
+  console.log("STEPS:", d.steps);
+  console.log("TOOLS:", d.tool_executions);
+})();
 ```
+- خروجی مورد انتظار: `ANSWER: ...`، `STEPS: 2`،
+  `TOOLS: [{name: "get_ticket", ...}]`
+- نکته: کل بلوک را **یکجا** کپی کن؛ خط آخر `})();`
+  نباید بیفتد (وگرنه خطای `Unexpected end of input` می‌ده).
 - نشان بده: مدل **۲ قدم** زده، **۱ ابزار** (`get_ticket`)
   فراخوانی کرده، و جواب تولید شده — یعنی agent loop
   واقعی، نه صرفاً chat
