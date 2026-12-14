@@ -16,6 +16,42 @@ from utils.exceptions import (
 from utils.validators import validate_positive_integer
 
 
+# Answer-state buckets behind the ticket list tabs. The SQL
+# twin lives in storage.sqlite_storage.TICKET_BUCKETS; these
+# names are the shared contract between the API, the
+# repository and the in-memory fallback.
+TICKET_BUCKETS = ("new", "working", "replied", "closed")
+
+
+def bucket_matches(bucket, ticket):
+    """Python twin of the storage bucket conditions."""
+
+    answered = bool(
+        ticket.reply is not None
+        and getattr(ticket.reply, "content", None)
+    )
+
+    if bucket == "new":
+        return (
+            ticket.status == TicketStatus.OPEN
+            and not answered
+        )
+
+    if bucket == "working":
+        return ticket.status == TicketStatus.IN_PROGRESS
+
+    if bucket == "replied":
+        return (
+            ticket.status == TicketStatus.OPEN
+            and answered
+        )
+
+    return ticket.status in (
+        TicketStatus.RESOLVED,
+        TicketStatus.CLOSED
+    )
+
+
 class TicketManager:
 
     def __init__(
@@ -238,7 +274,8 @@ class TicketManager:
         sort_by="ticket_id",
         sort_order="asc",
         customer_id=None,
-        assigned_agent_id=None
+        assigned_agent_id=None,
+        bucket=None
     ):
 
         validate_positive_integer(page, "Page")
@@ -304,6 +341,11 @@ class TicketManager:
                 "Invalid sorting order."
             )
 
+        if bucket is not None and bucket not in TICKET_BUCKETS:
+            raise InvalidInputError(
+                "Invalid ticket bucket."
+            )
+
         if self._repository is not None:
             return self._repository.get_page(
                 ticket_status=ticket_status,
@@ -314,7 +356,8 @@ class TicketManager:
                 sort_by=sort_by,
                 sort_order=sort_order,
                 customer_id=customer_id,
-                assigned_agent_id=assigned_agent_id
+                assigned_agent_id=assigned_agent_id,
+                bucket=bucket
             )
 
         tickets = self.get_all_tickets()
@@ -354,6 +397,12 @@ class TicketManager:
                     f"{ticket.description} "
                     f"{ticket.customer.full_name}"
                 ).lower()
+            ]
+
+        if bucket is not None:
+            tickets = [
+                ticket for ticket in tickets
+                if bucket_matches(bucket, ticket)
             ]
 
         priority_order = {
@@ -408,6 +457,52 @@ class TicketManager:
             "page": page,
             "page_size": page_size,
             "total_pages": total_pages
+        }
+
+    def count_buckets(
+        self,
+        priority=None,
+        keyword=None,
+        customer_id=None,
+        assigned_agent_id=None
+    ):
+        """Counts for every answer-state bucket.
+
+        Applies the same scope / priority / search filters
+        as the list so each tab always shows the size it
+        would actually have, but ignores status and bucket
+        so all four counts come back at once.
+        """
+
+        if keyword is not None:
+            keyword = keyword.strip().lower()
+
+            if not keyword:
+                raise InvalidInputError(
+                    "Search keyword cannot be empty."
+                )
+
+        if self._repository is not None:
+            return self._repository.count_buckets(
+                customer_id=customer_id,
+                assigned_agent_id=assigned_agent_id,
+                priority=priority,
+                keyword=keyword
+            )
+
+        # In-memory path: derive each count from the very
+        # same paginated filter the list uses.
+        return {
+            bucket: self.get_ticket_page(
+                bucket=bucket,
+                priority=priority,
+                keyword=keyword,
+                page=1,
+                page_size=1,
+                customer_id=customer_id,
+                assigned_agent_id=assigned_agent_id
+            )["total"]
+            for bucket in TICKET_BUCKETS
         }
 
     def update_ticket_status(

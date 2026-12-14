@@ -152,6 +152,14 @@ class TicketResponse(BaseModel):
 # TICKET LIST RESPONSE SCHEMA
 # --------------------------------------------------
 
+class TicketBucketCounts(BaseModel):
+
+    new: int
+    working: int
+    replied: int
+    closed: int
+
+
 class TicketListResponse(BaseModel):
 
     items: list[TicketResponse]
@@ -159,6 +167,7 @@ class TicketListResponse(BaseModel):
     page: int
     page_size: int
     total_pages: int
+    buckets: TicketBucketCounts
 
 # --------------------------------------------------
 # AUTHENTICATION SCHEMAS

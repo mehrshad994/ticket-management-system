@@ -12,6 +12,8 @@ A RESTful customer support ticket management system built with Python, FastAPI, 
 - Ticket creation and management
 - Ticket status and priority management
 - Pagination, filtering, and sorting
+- Answer-state tabs (New / In progress / Answered / Closed)
+  with live per-bucket counts scoped to the current user
 - SQLite persistence
 - JSON to SQLite data migration
 - Automated tests with pytest

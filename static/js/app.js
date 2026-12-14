@@ -6,6 +6,7 @@ const S = {
   page: 1,
   pages: 1,
   total: 0,
+  bucket: "all",
   tickets: [],
   active: null,
   timer: null,
@@ -126,7 +127,7 @@ async function login(email, password) {
 function query() {
   const p = new URLSearchParams({ page: String(S.page), page_size: String(PAGE_SIZE), sort_by: "ticket_id", sort_order: "desc" });
   if ($("search").value.trim()) p.set("keyword", $("search").value.trim());
-  if ($("statusFilter").value) p.set("ticket_status", $("statusFilter").value);
+  if (S.bucket !== "all") p.set("bucket", S.bucket);
   if ($("priorityFilter").value) p.set("priority", $("priorityFilter").value);
   return p.toString();
 }
@@ -140,6 +141,7 @@ async function loadTickets() {
     S.total = d.total || 0;
     S.page = d.page || 1;
     S.pages = Math.max(1, d.total_pages || 1);
+    renderTabs(d.buckets);
     renderTickets();
   } catch (e) {
     $("ticketRows").innerHTML = `<tr><td colspan="6" class="empty">${esc(e.message)}</td></tr>`;
@@ -228,6 +230,24 @@ $("followUpRows").onclick = async e => {
   const tr = e.target.closest("[data-id]");
   if (tr) openTicket(tr.dataset.id);
 };
+
+// Tab counts come from the API — one query covers all
+// four buckets with the same scope/search/priority
+// filters as the list itself.
+function renderTabs(buckets) {
+  const b = buckets || {};
+  const all = ["new", "working", "replied", "closed"]
+    .reduce((sum, key) => sum + (Number(b[key]) || 0), 0);
+
+  document.querySelectorAll("#ticketTabs .tab").forEach(tab => {
+    const key = tab.dataset.bucket;
+    tab.classList.toggle("active", key === S.bucket);
+    tab.querySelector(".tab-count").textContent =
+      key === "all" ? all : (Number(b[key]) || 0);
+    // The "New" tab glows while unanswered tickets wait.
+    tab.classList.toggle("tab-alert", key === "new" && Number(b.new) > 0);
+  });
+}
 
 function renderTickets() {
   const c = { open: 0, progress: 0, resolved: 0, closed: 0 };
@@ -681,7 +701,13 @@ $("newTicketBtn").onclick = () => setView("create");
 $("prev").onclick = () => { if (S.page > 1) { S.page--; loadTickets(); } };
 $("next").onclick = () => { if (S.page < S.pages) { S.page++; loadTickets(); } };
 $("ticketRows").onclick = e => { const tr = e.target.closest("[data-id]"); if (tr) openTicket(tr.dataset.id); };
-$("statusFilter").onchange = () => { S.page = 1; loadTickets(); };
+$("ticketTabs").onclick = e => {
+  const tab = e.target.closest("[data-bucket]");
+  if (!tab || tab.dataset.bucket === S.bucket) return;
+  S.bucket = tab.dataset.bucket;
+  S.page = 1;
+  loadTickets();
+};
 $("priorityFilter").onchange = () => { S.page = 1; loadTickets(); };
 $("search").oninput = () => { clearTimeout(S.timer); S.timer = setTimeout(() => { S.page = 1; loadTickets(); }, 350); };
 $("ticketModal").onclick = e => { if (e.target.hasAttribute("data-close")) $("ticketModal").classList.add("hidden"); };

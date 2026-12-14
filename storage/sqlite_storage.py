@@ -27,6 +27,26 @@ def datetime_now() -> str:
     )
 
 
+# Answer-state buckets behind the ticket list tabs. The
+# four conditions partition every ticket exactly once:
+#   new      -> Open and never answered
+#   working -> picked up by an agent (In Progress)
+#   replied  -> Open and already answered once
+#   closed   -> Resolved or Closed
+TICKET_BUCKETS = {
+    "new": (
+        "tickets.status = 'Open' "
+        "AND tickets.reply_content IS NULL"
+    ),
+    "working": "tickets.status = 'In Progress'",
+    "replied": (
+        "tickets.status = 'Open' "
+        "AND tickets.reply_content IS NOT NULL"
+    ),
+    "closed": "tickets.status IN ('Resolved', 'Closed')"
+}
+
+
 class SQLiteStorage(TicketRepository):
 
     def __init__(self, file_path="data/novastore.db"):
@@ -732,18 +752,14 @@ class SQLiteStorage(TicketRepository):
             for row in rows
         ]
 
-    def get_page(
+    def _base_conditions(
         self,
-        ticket_status=None,
-        priority=None,
-        keyword=None,
-        page=1,
-        page_size=10,
-        sort_by="ticket_id",
-        sort_order="asc",
         customer_id=None,
-        assigned_agent_id=None
+        assigned_agent_id=None,
+        priority=None,
+        keyword=None
     ):
+        """Filters shared by pagination and bucket counts."""
 
         conditions = []
         parameters = []
@@ -759,12 +775,6 @@ class SQLiteStorage(TicketRepository):
                 "tickets.assigned_agent_id = ?"
             )
             parameters.append(assigned_agent_id)
-
-        if ticket_status is not None:
-            conditions.append(
-                "tickets.status = ?"
-            )
-            parameters.append(ticket_status.value)
 
         if priority is not None:
             conditions.append(
@@ -797,6 +807,40 @@ class SQLiteStorage(TicketRepository):
                 search_pattern,
                 search_pattern
             ])
+
+        return conditions, parameters
+
+    def get_page(
+        self,
+        ticket_status=None,
+        priority=None,
+        keyword=None,
+        page=1,
+        page_size=10,
+        sort_by="ticket_id",
+        sort_order="asc",
+        customer_id=None,
+        assigned_agent_id=None,
+        bucket=None
+    ):
+
+        conditions, parameters = self._base_conditions(
+            customer_id=customer_id,
+            assigned_agent_id=assigned_agent_id,
+            priority=priority,
+            keyword=keyword
+        )
+
+        if ticket_status is not None:
+            conditions.append(
+                "tickets.status = ?"
+            )
+            parameters.append(ticket_status.value)
+
+        if bucket is not None:
+            conditions.append(
+                f"({TICKET_BUCKETS[bucket]})"
+            )
 
         where_clause = ""
 
@@ -934,6 +978,61 @@ class SQLiteStorage(TicketRepository):
             "page_size": page_size,
             "total_pages": total_pages
         }
+
+    def count_buckets(
+        self,
+        customer_id=None,
+        assigned_agent_id=None,
+        priority=None,
+        keyword=None
+    ):
+        """Ticket counts for every answer-state bucket.
+
+        Respects the same scope / priority / search filters
+        as the list so each tab shows its real size, but
+        ignores status and bucket so all four counts come
+        back in one query.
+        """
+
+        conditions, parameters = self._base_conditions(
+            customer_id=customer_id,
+            assigned_agent_id=assigned_agent_id,
+            priority=priority,
+            keyword=keyword
+        )
+
+        where_clause = ""
+
+        if conditions:
+            where_clause = (
+                " WHERE " + " AND ".join(conditions)
+            )
+
+        # One CASE per bucket, built from the same single
+        # source the list filter uses (TICKET_BUCKETS).
+        cases = ", ".join(
+            "COALESCE(SUM(CASE WHEN "
+            f"{condition} THEN 1 ELSE 0 END), 0)"
+            for condition in TICKET_BUCKETS.values()
+        )
+
+        query = f"""
+            SELECT {cases}
+            FROM tickets
+
+            INNER JOIN customers
+                ON tickets.customer_id = customers.customer_id
+        """
+
+        query += where_clause
+
+        with self._connect() as connection:
+            row = connection.execute(
+                query,
+                parameters
+            ).fetchone()
+
+        return dict(zip(TICKET_BUCKETS, row))
 
     def save(self, tickets):
 

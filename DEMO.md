@@ -62,13 +62,19 @@ python scripts/seed_demo.py
 ```powershell
 python -m pytest -q
 ```
-- نتیجه: **266 passed** — شامل تست‌های unit، endpoint،
-  eval، RAG و لایه‌ی خودکار (auto-triage + auto-reply +
-  watcher)؛ بدون نیاز به کلید API
+- نتیجه: **272 passed** — شامل تست‌های unit، endpoint،
+  eval، RAG، لایه‌ی خودکار (auto-triage + auto-reply +
+  watcher) و دسته‌بندی تیکت‌ها؛ بدون نیاز به کلید API
 
-### ۳. لاگین و داشبورد (۳۰ ثانیه)
+### ۳. لاگین و داشبورد (۴۵ ثانیه)
 - `localhost:8000` → ورود با اکانت دمو
 - نمای کلی تیکت‌ها و فیلترها
+- روی تب‌های بالای لیست بزن: `All · New · In progress ·
+  Answered · Closed` — هر تب شمارنده‌ی زنده دارد (مثلاً
+  `New 12` نارنجی یعنی تیکت‌های بی‌پاسخ منتظرند)
+- بگو: «دسته‌ها پارتیشن دقیق تیکت‌هاست: جدید = باز و
+  بی‌پاسخ، Answered = باز و جواب‌دار، جمع همه‌ی تب‌ها
+  برابر All است — هم برای ادمین و هم برای مشتری (scoped).»
 
 ### ۴. ✨ AI triage + Apply (۱.۵ دقیقه) — مهم‌ترین بخش
 - تیکت **880001** («Checkout is down for everyone») را

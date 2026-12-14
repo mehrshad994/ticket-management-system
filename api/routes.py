@@ -368,6 +368,12 @@ def get_all_tickets(
     current_user: User = Depends(get_current_user),
     ticket_status: TicketStatus | None = None,
     priority: TicketPriority | None = None,
+    bucket: Literal[
+        "new",
+        "working",
+        "replied",
+        "closed"
+    ] | None = None,
     keyword: str | None = Query(
         default=None,
         min_length=1,
@@ -413,6 +419,17 @@ def get_all_tickets(
         sort_by=sort_by,
         sort_order=sort_order,
         customer_id=customer_id,
+        assigned_agent_id=assigned_agent_id,
+        bucket=bucket
+    )
+
+    # One count per answer-state bucket (same scope, search
+    # and priority filters) so the list tabs can show their
+    # size without a second round-trip per tab.
+    buckets = manager.count_buckets(
+        priority=priority,
+        keyword=keyword,
+        customer_id=customer_id,
         assigned_agent_id=assigned_agent_id
     )
 
@@ -424,7 +441,8 @@ def get_all_tickets(
         "total": result["total"],
         "page": result["page"],
         "page_size": result["page_size"],
-        "total_pages": result["total_pages"]
+        "total_pages": result["total_pages"],
+        "buckets": buckets
     }
 
 

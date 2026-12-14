@@ -53,3 +53,11 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 .sent-reply{border:1px solid #2c5e4f;background:#0a2620;border-radius:8px;padding:10px 12px}
 .sent-reply label{color:#71e1c0}
+
+.ticket-tabs{display:flex;gap:6px;padding:14px 19px 0;flex-wrap:wrap}
+.tab{display:flex;align-items:center;gap:7px;border:1px solid #294565;background:#091a31;color:#9ab4d1;border-radius:7px;padding:7px 11px;font-size:9px;cursor:pointer;transition:border-color var(--motion-fast) var(--ease-out),background var(--motion-fast) var(--ease-out),color var(--motion-fast) var(--ease-out),transform var(--motion-fast) var(--ease-out)}
+.tab:hover{border-color:#4b9de0;color:#d9eeff;transform:translateY(-1px)}
+.tab.active{background:#123b69;border-color:#429de6;color:#c9ecff}
+.tab-count{background:#0c203b;border:1px solid #2b4a6d;border-radius:9px;padding:1px 6px;font-size:8px;color:#7fa8d4}
+.tab.active .tab-count{background:#429de626;border-color:#429de65c;color:#a8ddff}
+.tab-alert .tab-count{background:#3d2a10;border-color:#a8721f;color:#ffb454}
