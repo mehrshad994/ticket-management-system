@@ -76,13 +76,23 @@ pip install -r requirements.txt
 
 ## Environment Configuration
 
-Set the required JWT secret key.
+Copy the template and fill in your own values:
 
-PowerShell:
+```powershell
+copy .env.example .env
+```
+
+The real `.env` is gitignored - it is never committed or
+uploaded. At minimum set the JWT secret key:
 
 ```powershell
 $env:JWT_SECRET_KEY = python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
+
+`GEMINI_API_KEY` (or `OPENROUTER_API_KEY`) is only needed
+for the AI features - triage, drafts and the assistant.
+The API, the UI and the full test suite run without any
+key.
 
 ## Run the Application
 
