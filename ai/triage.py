@@ -40,7 +40,9 @@ Guidelines:
 - "Urgent": impact is systemic or security-critical:
   an outage affecting ALL or most users, a security
   breach or fraud, or money taken with no delivery at
-  all (payment settled, customer received nothing).
+  all - payment settled and the customer received
+  nothing they paid for. A settled payment whose plan
+  or features never activated counts as no delivery.
 - "High": impact limited to ONE customer or their team:
   a major feature broken for them, data loss on their
   account, or people locked out (including a whole team
