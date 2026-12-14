@@ -1,4 +1,6 @@
 
+import json
+
 import httpx
 import pytest
 
@@ -451,3 +453,175 @@ def test_ping_returns_metadata():
     assert result["model"] == "some/model"
     assert result["content"] == "ok"
     assert result["latency_ms"] >= 0
+
+
+# --------------------------------------------------
+# THOUGHT SIGNATURES (Gemini thinking models)
+# --------------------------------------------------
+
+def test_gemini_captures_thought_signature():
+
+    def handler(request):
+
+        return gemini_response({
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {
+                                "functionCall": {
+                                    "name": "get_ticket",
+                                    "args": {"ticket_id": 1}
+                                },
+                                "thoughtSignature": "sig-abc-123"
+                            }
+                        ]
+                    }
+                }
+            ],
+            "usageMetadata": {}
+        })
+
+    client = build_client(
+        "gemini",
+        httpx.MockTransport(handler)
+    )
+
+    response = client.chat(
+        messages=[{"role": "user", "content": "status"}]
+    )
+
+    assert (
+        response.tool_calls[0].thought_signature
+        == "sig-abc-123"
+    )
+
+
+def test_gemini_replays_thought_signature():
+
+    captured = []
+
+    def handler(request):
+
+        captured.append(
+            json.loads(request.read())
+        )
+
+        return gemini_response({
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {
+                                "functionCall": {
+                                    "name": "get_ticket",
+                                    "args": {"ticket_id": 1}
+                                },
+                                "thoughtSignature": "sig-abc-123"
+                            }
+                        ]
+                    }
+                }
+            ],
+            "usageMetadata": {}
+        })
+
+    client = build_client(
+        "gemini",
+        httpx.MockTransport(handler)
+    )
+
+    first = client.chat(
+        messages=[{"role": "user", "content": "status"}]
+    )
+
+    signature = first.tool_calls[0].thought_signature
+
+    # Replay the conversation the way the agent does.
+    client.chat(
+        messages=[
+            {"role": "user", "content": "status"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "get_ticket",
+                            "arguments": '{"ticket_id": 1}'
+                        },
+                        "thought_signature": signature
+                    }
+                ]
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "name": "get_ticket",
+                "content": '{"ticket_id": 1}'
+            }
+        ]
+    )
+
+    second_payload = captured[1]
+
+    parts = second_payload["contents"][1]["parts"]
+
+    assert parts[0]["thoughtSignature"] == "sig-abc-123"
+
+
+def test_openai_payload_drops_thought_signature():
+
+    captured = {}
+
+    def handler(request):
+
+        captured["payload"] = json.loads(request.read())
+
+        return openrouter_response({
+            "model": "some/model",
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "ok"
+                    }
+                }
+            ],
+            "usage": {}
+        })
+
+    client = build_client(
+        "openrouter",
+        httpx.MockTransport(handler)
+    )
+
+    client.chat(
+        messages=[
+            {"role": "user", "content": "status"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "get_ticket",
+                            "arguments": '{"ticket_id": 1}'
+                        },
+                        "thought_signature": "sig-abc-123"
+                    }
+                ]
+            }
+        ]
+    )
+
+    tool_call = captured["payload"]["messages"][1]["tool_calls"][0]
+
+    assert "thought_signature" not in tool_call
+    assert tool_call["function"]["name"] == "get_ticket"

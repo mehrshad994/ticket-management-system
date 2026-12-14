@@ -53,9 +53,9 @@ DEFAULT_MODELS = {
     "gemini": "gemini-3.8-flash"
 }
 
-TIMEOUT_SECONDS = 30.0
-MAX_RETRIES = 3
-RETRY_BACKOFF_SECONDS = 1.0
+TIMEOUT_SECONDS = 60.0
+MAX_RETRIES = 4
+RETRY_BACKOFF_SECONDS = 2.0
 
 TRANSIENT_STATUS_CODES = (
     408,
@@ -77,6 +77,7 @@ class ToolCall:
     id: str
     name: str
     arguments: dict
+    thought_signature: str | None = None
 
 
 @dataclass
@@ -355,7 +356,7 @@ class LLMClient:
 
         payload = {
             "model": self.model,
-            "messages": messages,
+            "messages": self._sanitize_messages(messages),
             "temperature": temperature
         }
 
@@ -433,6 +434,50 @@ class LLMClient:
             name=function.get("name") or "",
             arguments=arguments
         )
+
+    # --------------------------------------------------
+    # MESSAGE SANITIZING
+    # --------------------------------------------------
+
+    @staticmethod
+    def _sanitize_messages(messages: list) -> list:
+        """Drop provider-specific fields before OpenAI calls."""
+
+        cleaned = []
+
+        for message in messages:
+
+            tool_calls = message.get("tool_calls")
+
+            if message.get("role") != "assistant" or not tool_calls:
+                cleaned.append(message)
+                continue
+
+            without_tools = {
+                key: value
+                for key, value in message.items()
+                if key != "tool_calls"
+            }
+
+            without_tools["tool_calls"] = [
+                {
+                    "id": tool_call.get("id"),
+                    "type": "function",
+                    "function": {
+                        "name": (
+                            tool_call.get("function") or {}
+                        ).get("name"),
+                        "arguments": (
+                            tool_call.get("function") or {}
+                        ).get("arguments")
+                    }
+                }
+                for tool_call in tool_calls
+            ]
+
+            cleaned.append(without_tools)
+
+        return cleaned
 
     # --------------------------------------------------
     # GEMINI
@@ -523,14 +568,27 @@ class LLMClient:
                 for tool_call in message.get("tool_calls") or []:
                     function = tool_call.get("function") or {}
 
-                    parts.append({
+                    function_part = {
                         "functionCall": {
                             "name": function.get("name"),
                             "args": self._safe_json(
                                 function.get("arguments")
                             )
                         }
-                    })
+                    }
+
+                    # Thinking models require the signature
+                    # of a function call to be echoed back.
+                    signature = tool_call.get(
+                        "thought_signature"
+                    )
+
+                    if signature:
+                        function_part["thoughtSignature"] = (
+                            signature
+                        )
+
+                    parts.append(function_part)
 
                 if parts:
                     contents.append({
@@ -621,12 +679,18 @@ class LLMClient:
             function_call = part.get("functionCall")
 
             if function_call:
+                signature = (
+                    part.get("thoughtSignature")
+                    or function_call.get("thoughtSignature")
+                )
+
                 tool_calls.append(
                     ToolCall(
                         id=f"call_{function_call.get('name', 'unknown')}"
                            f"_{index}",
                         name=function_call.get("name") or "",
-                        arguments=function_call.get("args") or {}
+                        arguments=function_call.get("args") or {},
+                        thought_signature=signature
                     )
                 )
 

@@ -217,7 +217,10 @@ class TicketAgent:
                             tool_call.arguments,
                             ensure_ascii=False
                         )
-                    }
+                    },
+                    "thought_signature": (
+                        tool_call.thought_signature
+                    )
                 }
                 for tool_call in response.tool_calls
             ]
