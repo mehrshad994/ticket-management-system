@@ -209,3 +209,50 @@ class DraftReplyResponse(BaseModel):
     input_tokens: int | None
     output_tokens: int | None
     latency_ms: int
+
+
+# --------------------------------------------------
+# AI OBSERVABILITY SCHEMAS
+# --------------------------------------------------
+
+
+class AIRunResponse(BaseModel):
+
+    run_id: int
+    created_at: str
+    operation: str
+    ticket_id: int | None
+    user_id: int | None
+    model: str | None
+    success: bool
+    error: str | None
+    input_tokens: int | None
+    output_tokens: int | None
+    latency_ms: int
+    steps: int | None
+    tool_calls: int | None
+
+
+class AIRunListResponse(BaseModel):
+
+    items: list[AIRunResponse]
+    count: int
+
+
+class AIRunOperationSummary(BaseModel):
+
+    runs: int
+    successes: int | None
+    errors: int | None
+    input_tokens: int | None
+    output_tokens: int | None
+    avg_latency_ms: int
+
+
+class AIRunSummaryResponse(BaseModel):
+
+    total_runs: int
+    total_errors: int
+    total_input_tokens: int
+    total_output_tokens: int
+    operations: dict[str, AIRunOperationSummary]

@@ -1,5 +1,7 @@
 
 import json
+import logging
+import time
 
 from typing import Literal
 
@@ -51,6 +53,9 @@ router = APIRouter(
         Depends(get_current_user)
     ]
 )
+
+
+logger = logging.getLogger("novastore")
 
 
 # --------------------------------------------------
@@ -105,6 +110,60 @@ def require_rag_index(request: Request):
         )
 
     return rag_index
+
+
+def enforce_ai_rate_limit(request: Request, current_user: User):
+
+    limiter = getattr(
+        request.app.state,
+        "ai_limiter",
+        None
+    )
+
+    if limiter is None:
+        return
+
+    allowed, retry_after = limiter.check(
+        f"user:{current_user.user_id}"
+    )
+
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                "AI rate limit exceeded. "
+                f"Try again in {retry_after} seconds."
+            ),
+            headers={"Retry-After": str(retry_after)}
+        )
+
+
+def record_ai_run(request: Request, entry: dict):
+    """Persist one AI operation; never breaks the request."""
+
+    repository = getattr(
+        request.app.state,
+        "ai_run_repository",
+        None
+    )
+
+    if repository is None:
+        return
+
+    try:
+        repository.record(entry)
+
+    except Exception:
+        logger.warning(
+            "Failed to record AI run for operation=%s",
+            entry.get("operation"),
+            exc_info=True
+        )
+
+
+def elapsed_ms(started_at: float) -> int:
+
+    return int((time.perf_counter() - started_at) * 1000)
 
 
 def serialize_ticket(ticket):
@@ -482,6 +541,7 @@ def triage_ticket(
 ):
 
     manager = get_manager(request)
+    enforce_ai_rate_limit(request, current_user)
     llm_client = require_llm_client(request)
 
     ticket = get_accessible_ticket(
@@ -490,6 +550,8 @@ def triage_ticket(
         current_user
     )
 
+    started_at = time.perf_counter()
+
     try:
         result = run_triage(
             llm_client,
@@ -497,10 +559,32 @@ def triage_ticket(
         )
 
     except LLMError as error:
+
+        record_ai_run(request, {
+            "operation": "triage",
+            "ticket_id": ticket.ticket_id,
+            "user_id": current_user.user_id,
+            "model": llm_client.model,
+            "success": False,
+            "error": str(error)[:500],
+            "latency_ms": elapsed_ms(started_at)
+        })
+
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Model request failed: {error}"
         ) from error
+
+    record_ai_run(request, {
+        "operation": "triage",
+        "ticket_id": ticket.ticket_id,
+        "user_id": current_user.user_id,
+        "model": llm_client.model,
+        "success": True,
+        "input_tokens": result.input_tokens,
+        "output_tokens": result.output_tokens,
+        "latency_ms": elapsed_ms(started_at)
+    })
 
     return {
         "ticket_id": ticket.ticket_id,
@@ -539,6 +623,7 @@ def run_assistant(
 ):
 
     manager = get_manager(request)
+    enforce_ai_rate_limit(request, current_user)
     llm_client = require_llm_client(request)
 
     ticket = get_accessible_ticket(
@@ -564,14 +649,40 @@ def run_assistant(
         user=current_user
     )
 
+    started_at = time.perf_counter()
+
     try:
         result = agent.run(instruction)
 
     except LLMError as error:
+
+        record_ai_run(request, {
+            "operation": "assistant",
+            "ticket_id": ticket.ticket_id,
+            "user_id": current_user.user_id,
+            "model": llm_client.model,
+            "success": False,
+            "error": str(error)[:500],
+            "latency_ms": elapsed_ms(started_at)
+        })
+
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Model request failed: {error}"
         ) from error
+
+    record_ai_run(request, {
+        "operation": "assistant",
+        "ticket_id": ticket.ticket_id,
+        "user_id": current_user.user_id,
+        "model": llm_client.model,
+        "success": True,
+        "input_tokens": result.input_tokens,
+        "output_tokens": result.output_tokens,
+        "latency_ms": elapsed_ms(started_at),
+        "steps": result.steps,
+        "tool_calls": len(result.tool_executions)
+    })
 
     return result.as_dict()
 
@@ -596,6 +707,7 @@ def create_draft_reply(
 ):
 
     manager = get_manager(request)
+    enforce_ai_rate_limit(request, current_user)
     llm_client = require_llm_client(request)
     rag_index = require_rag_index(request)
 
@@ -605,6 +717,8 @@ def create_draft_reply(
         current_user
     )
 
+    started_at = time.perf_counter()
+
     try:
         draft = run_draft_reply(
             llm_client,
@@ -613,10 +727,32 @@ def create_draft_reply(
         )
 
     except LLMError as error:
+
+        record_ai_run(request, {
+            "operation": "draft_reply",
+            "ticket_id": ticket.ticket_id,
+            "user_id": current_user.user_id,
+            "model": llm_client.model,
+            "success": False,
+            "error": str(error)[:500],
+            "latency_ms": elapsed_ms(started_at)
+        })
+
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Model request failed: {error}"
         ) from error
+
+    record_ai_run(request, {
+        "operation": "draft_reply",
+        "ticket_id": ticket.ticket_id,
+        "user_id": current_user.user_id,
+        "model": llm_client.model,
+        "success": True,
+        "input_tokens": draft.input_tokens,
+        "output_tokens": draft.output_tokens,
+        "latency_ms": elapsed_ms(started_at)
+    })
 
     return {
         "ticket_id": ticket.ticket_id,

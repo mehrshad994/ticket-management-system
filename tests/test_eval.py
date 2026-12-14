@@ -211,6 +211,33 @@ def test_shipped_dataset_is_valid():
     assert TicketStatus.CLOSED in statuses
 
 
+def test_sealed_and_heldout_sets_are_valid():
+    """Offline sanity check only - no model calls."""
+
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+
+    for name, minimum in (
+        ("triage_heldout.jsonl", 10),
+        ("triage_test.jsonl", 8)
+    ):
+
+        cases = load_cases(root / "evals" / name)
+
+        assert len(cases) >= minimum
+
+        ids = [case.ticket_id for case in cases]
+
+        assert len(ids) == len(set(ids))
+
+        priorities = {
+            case.expected_priority for case in cases
+        }
+
+        assert priorities == set(TicketPriority)
+
+
 def test_build_ticket_uses_case_content():
 
     cases = sample_cases()

@@ -16,12 +16,15 @@ from services.authentication_service import AuthenticationService
 
 from storage.sqlite_storage import SQLiteStorage
 from storage.sqlite_user_repository import SQLiteUserRepository
+from storage.sqlite_ai_run_repository import SQLiteAIRunRepository
 
 from ai.client import LLMClient
 from ai.rag import build_index
+from ai.rate_limit import default_limiter
 
 from api.routes import router as ticket_router
 from api.auth_routes import router as auth_router
+from api.ai_routes import router as ai_router
 
 from utils.exceptions import (
     TicketNotFoundError,
@@ -95,6 +98,10 @@ async def lifespan(app: FastAPI):
             "Knowledge base empty: draft replies disabled."
         )
 
+    ai_run_repository = SQLiteAIRunRepository(
+        file_path=settings["storage"]["file_path"]
+    )
+
     app.state.storage = storage
     app.state.manager = manager
 
@@ -103,6 +110,8 @@ async def lifespan(app: FastAPI):
     app.state.authentication_service = authentication_service
     app.state.llm_client = llm_client
     app.state.rag_index = rag_index
+    app.state.ai_run_repository = ai_run_repository
+    app.state.ai_limiter = default_limiter()
 
     logger.info(
         "API started with %s ticket(s)",
@@ -150,6 +159,7 @@ def serve_frontend():
 
 app.include_router(auth_router)
 app.include_router(ticket_router)
+app.include_router(ai_router)
 
 
 # --------------------------------------------------

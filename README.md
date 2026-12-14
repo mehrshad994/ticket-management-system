@@ -109,6 +109,13 @@ pytest -q
 - Access is controlled through role-based and ownership-based authorization.
 - Database files and environment secrets are excluded from Git.
 
+## AI Features
+
+- Structured triage suggestions, a tool-calling assistant and RAG-based reply drafts, all behind human approval.
+- LLM provider is swappable through `.env` (`GEMINI_API_KEY` / `OPENROUTER_API_KEY`, `LLM_MODEL`).
+- Every AI call is logged to the `ai_runs` table and exposed to admins at `GET /ai/runs`.
+- Safety design, guardrails and evaluation discipline: [docs/AI_SAFETY.md](docs/AI_SAFETY.md).
+
 ## Project Status
 
 Core backend and authentication implementation completed.
