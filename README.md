@@ -118,6 +118,14 @@ http://127.0.0.1:8000/docs
 pytest -q
 ```
 
+## Demo accounts
+
+`python -m scripts.seed_demo` creates the demo workspace used
+by the walkthrough. The credentials it seeds (documented in
+`DEMO.md` and defined in `scripts/seed_demo.py`) are
+**demo-only placeholders for local use** - change them before
+deploying the app anywhere real.
+
 ## Security
 
 - Passwords are hashed using Argon2id.
@@ -139,4 +147,4 @@ Core backend and authentication implementation completed.
 
 ## License
 
-This project is available for educational and portfolio purposes.
+Released under the [MIT License](LICENSE).
