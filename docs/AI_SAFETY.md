@@ -64,6 +64,35 @@ The only path that ever reaches a customer is
   `error` state renders a `failed` panel that names the
   problem and points at the manual reply button, instead
   of silently showing nothing.
+- Every sent reply is appended to the ticket's
+  conversation thread (`ticket_messages`) in the same
+  transaction as `reply_content`, so the thread and the
+  reply columns can never disagree.
+
+## Customer replies (inbound)
+
+`POST /tickets/{id}/messages` is the customer's way back
+into the same ticket, and it is deliberately narrow:
+
+- **Owner only**: `get_accessible_ticket` must resolve the
+  customer's own ticket, otherwise `404` - another
+  customer's thread is invisible.
+- **Open only**: `Resolved` / `Closed` answer `409` and
+  point at a new ticket, so a finished conversation cannot
+  be quietly reopened.
+- **Inbound only**: staff get `403` here and must use the
+  reviewed `/replies` path - there stays exactly one
+  outbound door.
+- **No automation**: a customer message triggers no model
+  call and no automatic response. It only appends to the
+  thread and refreshes `updated_at`, which flips the
+  ticket back into the `new` bucket until a human answers.
+- **Data, not instructions**: the message is stored and
+  displayed as content, and like the rest of the ticket it
+  is never treated as instructions (see Trust boundaries).
+  It is passed to the draft model as conversation context
+  only, so a follow-up draft answers what the customer
+  actually wrote last.
 
 ## Autonomous layer (event-driven)
 

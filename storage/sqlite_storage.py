@@ -27,21 +27,48 @@ def datetime_now() -> str:
     )
 
 
+# Whose turn is it: the role of the newest message on the
+# ticket. A ticket with no message rows yet is just the
+# original request, so the customer is the last sender.
+# Legacy replies (written before the conversation thread
+# existed) fall back to reply_content, which the startup
+# backfill also turns into a staff message.
+LAST_MESSAGE_ROLE = """
+    COALESCE(
+        (
+            SELECT ticket_messages.sender_role
+            FROM ticket_messages
+            WHERE ticket_messages.ticket_id
+                = tickets.ticket_id
+            ORDER BY ticket_messages.message_id DESC
+            LIMIT 1
+        ),
+        CASE
+            WHEN tickets.reply_content IS NOT NULL
+                THEN 'staff'
+            ELSE 'customer'
+        END
+    )
+"""
+
 # Answer-state buckets behind the ticket list tabs. The
 # four conditions partition every ticket exactly once:
-#   new      -> Open and never answered
+#   new      -> Open, waiting on the team (last speaker
+#               is the customer - includes never answered)
 #   working -> picked up by an agent (In Progress)
-#   replied  -> Open and already answered once
+#   replied -> Open, last message came from the team
 #   closed   -> Resolved or Closed
+# A customer reply moves an answered ticket back to
+# "new": the conversation stays open until it is solved.
 TICKET_BUCKETS = {
     "new": (
         "tickets.status = 'Open' "
-        "AND tickets.reply_content IS NULL"
+        f"AND {LAST_MESSAGE_ROLE} = 'customer'"
     ),
     "working": "tickets.status = 'In Progress'",
     "replied": (
         "tickets.status = 'Open' "
-        "AND tickets.reply_content IS NOT NULL"
+        f"AND {LAST_MESSAGE_ROLE} = 'staff'"
     ),
     "closed": "tickets.status IN ('Resolved', 'Closed')"
 }
@@ -190,6 +217,33 @@ class SQLiteStorage(TicketRepository):
 
             CREATE INDEX IF NOT EXISTS idx_follow_ups_ticket
             ON ai_follow_ups(ticket_id);
+
+            CREATE TABLE IF NOT EXISTS ticket_messages (
+                message_id INTEGER PRIMARY KEY
+                    AUTOINCREMENT,
+
+                ticket_id INTEGER NOT NULL,
+
+                sender_user_id INTEGER,
+
+                sender_role TEXT NOT NULL
+                    CHECK (
+                        sender_role IN ('customer', 'staff')
+                    ),
+
+                content TEXT NOT NULL,
+
+                sent_at TEXT NOT NULL
+                    DEFAULT (datetime('now')),
+
+                FOREIGN KEY (ticket_id)
+                    REFERENCES tickets(ticket_id)
+                    ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS
+                idx_ticket_messages_ticket_id
+            ON ticket_messages(ticket_id);
             """
             )
 
@@ -236,6 +290,43 @@ class SQLiteStorage(TicketRepository):
                         "ALTER TABLE tickets "
                         f"ADD COLUMN {column} {definition}"
                     )
+
+            # Import replies sent before the conversation
+            # thread existed, so old tickets show their full
+            # history too. Idempotent: it only touches
+            # tickets that have no staff message yet.
+            connection.execute(
+                """
+                INSERT INTO ticket_messages (
+                    ticket_id,
+                    sender_user_id,
+                    sender_role,
+                    content,
+                    sent_at
+                )
+                SELECT
+                    tickets.ticket_id,
+                    tickets.reply_sent_by,
+                    'staff',
+                    tickets.reply_content,
+                    COALESCE(
+                        tickets.reply_sent_at,
+                        tickets.created_at,
+                        datetime('now')
+                    )
+                FROM tickets
+                WHERE tickets.reply_content IS NOT NULL
+                  AND tickets.reply_content <> ''
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM ticket_messages
+                      WHERE ticket_messages.ticket_id
+                            = tickets.ticket_id
+                        AND ticket_messages.sender_role
+                            = 'staff'
+                  )
+                """
+            )
 
     def _validate_ticket(self, ticket):
 
@@ -468,6 +559,7 @@ class SQLiteStorage(TicketRepository):
                     tickets.description,
                     tickets.priority,
                     tickets.status,
+                    tickets.created_at,
 
                     tickets.ai_suggestion_state,
                     tickets.ai_sug_priority,
@@ -513,7 +605,13 @@ class SQLiteStorage(TicketRepository):
         if row is None:
             return None
 
-        return self._row_to_ticket(row)
+        ticket = self._row_to_ticket(row)
+
+        # The detail view renders the whole conversation;
+        # list queries skip this to stay one query per page.
+        ticket.messages = self.get_ticket_messages(ticket_id)
+
+        return ticket
 
     def get_all(self):
 
@@ -604,6 +702,10 @@ class SQLiteStorage(TicketRepository):
             priority=TicketPriority(row["priority"]),
             status=TicketStatus(row["status"])
         )
+
+        # Empty for rows that predate the column; None
+        # tells the UI there is nothing to display.
+        ticket.created_at = row["created_at"] or None
 
         if row["agent_id"] is not None:
 
@@ -697,6 +799,7 @@ class SQLiteStorage(TicketRepository):
                 tickets.description,
                 tickets.priority,
                 tickets.status,
+                tickets.created_at,
 
                 tickets.ai_suggestion_state,
                 tickets.ai_sug_priority,
@@ -851,6 +954,10 @@ class SQLiteStorage(TicketRepository):
 
         sort_columns = {
             "ticket_id": "tickets.ticket_id",
+            # Newest first when the UI asks for it. Rows
+            # created before the column existed keep an
+            # empty timestamp and sort after dated rows.
+            "created_at": "tickets.created_at",
             "priority": """
                 CASE tickets.priority
                     WHEN 'Low' THEN 1
@@ -907,6 +1014,7 @@ class SQLiteStorage(TicketRepository):
                     tickets.description,
                     tickets.priority,
                     tickets.status,
+                    tickets.created_at,
 
                     tickets.ai_suggestion_state,
                     tickets.ai_sug_priority,
@@ -1275,7 +1383,132 @@ class SQLiteStorage(TicketRepository):
                 (content.strip(), user_id, ticket_id)
             )
 
+            # The thread and the reply columns are written
+            # in one transaction so the conversation view
+            # and the "last speaker" bucket can never drift
+            # apart.
+            connection.execute(
+                """
+                INSERT INTO ticket_messages (
+                    ticket_id,
+                    sender_user_id,
+                    sender_role,
+                    content,
+                    sent_at
+                )
+                VALUES (?, ?, 'staff', ?, datetime('now'))
+                """,
+                (ticket_id, user_id, content.strip())
+            )
+
             return cursor.rowcount
+
+    # --------------------------------------------------
+    # CONVERSATION THREAD (customer replies)
+    # --------------------------------------------------
+
+    def _row_to_message(self, row):
+
+        return {
+            "message_id": row["message_id"],
+            "ticket_id": row["ticket_id"],
+            "sender_role": row["sender_role"],
+            "content": row["content"],
+            "sent_at": row["sent_at"]
+        }
+
+    def get_ticket_messages(self, ticket_id):
+        """Every message on a ticket, oldest first."""
+
+        with self._connect() as connection:
+
+            rows = connection.execute(
+                """
+                SELECT
+                    message_id,
+                    ticket_id,
+                    sender_role,
+                    content,
+                    sent_at
+                FROM ticket_messages
+                WHERE ticket_id = ?
+                ORDER BY message_id ASC
+                """,
+                (ticket_id,)
+            ).fetchall()
+
+        return [
+            self._row_to_message(row)
+            for row in rows
+        ]
+
+    def add_ticket_message(
+        self,
+        ticket_id,
+        content,
+        user_id,
+        sender_role
+    ):
+        """Append one message to the ticket conversation.
+
+        Customer replies land here; staff replies go
+        through save_customer_reply, which writes the same
+        table. Touching updated_at keeps the follow-up
+        watcher from treating an active conversation as
+        neglected.
+        """
+
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Message content cannot be empty.")
+
+        if sender_role not in ("customer", "staff"):
+            raise ValueError("Unknown message sender role.")
+
+        with self._connect() as connection:
+
+            cursor = connection.execute(
+                """
+                INSERT INTO ticket_messages (
+                    ticket_id,
+                    sender_user_id,
+                    sender_role,
+                    content,
+                    sent_at
+                )
+                VALUES (?, ?, ?, ?, datetime('now'))
+                """,
+                (
+                    ticket_id,
+                    user_id,
+                    sender_role,
+                    content.strip()
+                )
+            )
+
+            connection.execute(
+                """
+                UPDATE tickets
+                SET updated_at = datetime('now')
+                WHERE ticket_id = ?
+                """,
+                (ticket_id,)
+            )
+
+            row = connection.execute(
+                """
+                SELECT
+                    message_id,
+                    ticket_id,
+                    sender_role,
+                    content,
+                    sent_at
+                FROM ticket_messages
+                WHERE message_id = ?
+                """,
+                (cursor.lastrowid,)
+            ).fetchone()
+
+        return self._row_to_message(row)
 
     # --------------------------------------------------
     # FOLLOW-UP WATCHER

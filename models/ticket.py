@@ -90,6 +90,17 @@ class Ticket:
         # reply to the customer ({content, sent_at, sent_by}).
         self.reply = None
 
+        # Conversation thread ({message_id, sender_role,
+        # content, sent_at}), oldest first. Loaded from the
+        # database when the ticket detail is fetched; the
+        # original request (description) is always its
+        # first message even though it is not a row here.
+        self.messages = []
+
+        # Creation timestamp as stored by the database
+        # (None when unknown), used to list newest first.
+        self.created_at = None
+
     @property
     def status(self):
         return self._status

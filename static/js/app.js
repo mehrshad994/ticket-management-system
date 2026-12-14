@@ -125,7 +125,9 @@ async function login(email, password) {
 }
 
 function query() {
-  const p = new URLSearchParams({ page: String(S.page), page_size: String(PAGE_SIZE), sort_by: "ticket_id", sort_order: "desc" });
+  // Newest ticket first: the list is ordered by creation
+  // time, not by ID, so freshly opened tickets land on top.
+  const p = new URLSearchParams({ page: String(S.page), page_size: String(PAGE_SIZE), sort_by: "created_at", sort_order: "desc" });
   if ($("search").value.trim()) p.set("keyword", $("search").value.trim());
   if (S.bucket !== "all") p.set("bucket", S.bucket);
   if ($("priorityFilter").value) p.set("priority", $("priorityFilter").value);
@@ -266,15 +268,28 @@ function renderTickets() {
     $("ticketRows").innerHTML = '<tr><td colspan="6" class="empty">No requests found for these filters.</td></tr>';
     return;
   }
-  $("ticketRows").innerHTML = S.tickets.map(t => `<tr data-id="${Number(t.ticket_id)}"><td><span class="id">#${Number(t.ticket_id)}</span><div class="subject">${esc(t.subject)}${t.ai_suggestion?.state === "ready" ? '<span class="ai-flag" title="AI triage suggestion ready — open to review">✦</span>' : ""}${t.ai_reply?.state === "ready" ? '<span class="ai-flag ai-flag-reply" title="Suggested reply ready — open to review">✎</span>' : ""}</div></td><td>${esc(t.customer?.full_name || "—")}<div class="minor">${esc(t.customer?.email || "")}</div></td><td>${pill(t.priority, "priority")}</td><td>${pill(t.status, "status")}</td><td>${esc(t.assigned_agent?.full_name || "Unassigned")}</td><td>›</td></tr>`).join("");
+  $("ticketRows").innerHTML = S.tickets.map(t => `<tr data-id="${Number(t.ticket_id)}"><td><span class="id">#${Number(t.ticket_id)}</span>${t.created_at ? `<span class="minor"> · ${esc(String(t.created_at).slice(0, 16))}</span>` : ""}<div class="subject">${esc(t.subject)}${t.ai_suggestion?.state === "ready" ? '<span class="ai-flag" title="AI triage suggestion ready — open to review">✦</span>' : ""}${t.ai_reply?.state === "ready" ? '<span class="ai-flag ai-flag-reply" title="Suggested reply ready — open to review">✎</span>' : ""}</div></td><td>${esc(t.customer?.full_name || "—")}<div class="minor">${esc(t.customer?.email || "")}</div></td><td>${pill(t.priority, "priority")}</td><td>${pill(t.status, "status")}</td><td>${esc(t.assigned_agent?.full_name || "Unassigned")}</td><td>›</td></tr>`).join("");
 }
 function detail(label, value, full = false) { return `<div class="detail ${full ? "full" : ""}"><label>${esc(label)}</label><p>${esc(value || "—")}</p></div>`; }
 
 function renderDetails(t) {
   let html = detail("Subject", t.subject) + detail("Customer", t.customer?.full_name) + detail("Email", t.customer?.email) + detail("Priority", t.priority) + detail("Status", t.status) + detail("Assigned agent", t.assigned_agent?.full_name || "Unassigned") + detail("Description", t.description, true);
 
-  // The reply a human sent is customer-facing content.
-  if (t.reply?.content) {
+  // The conversation after the original request: staff
+  // answers in green, customer replies in blue. The
+  // description above is always the first message.
+  const msgs = t.messages || [];
+
+  if (msgs.length) {
+    html += '<div class="detail full thread-title"><label>Conversation</label></div>';
+    html += msgs.map(m => {
+      const staff = m.sender_role === "staff";
+      const who = staff ? "Reply from our team" : (t.customer?.full_name || "Customer");
+      const when = m.sent_at ? " · " + esc(String(m.sent_at).slice(0, 16).replace("T", " ")) : "";
+      return `<div class="detail full sent-reply${staff ? "" : " msg-customer"}"><label>${esc(who)}${when}</label><p>${esc(m.content)}</p></div>`;
+    }).join("");
+  } else if (t.reply?.content) {
+    // Older tickets may have a reply without thread rows.
     html += `<div class="detail full sent-reply"><label>Reply from our team${t.reply.sent_at ? " · " + esc(String(t.reply.sent_at).slice(0, 16).replace("T", " ")) : ""}</label><p>${esc(t.reply.content)}</p></div>`;
   }
 
@@ -299,7 +314,7 @@ async function openTicket(id) {
   } catch (e) { notice(e.message); }
 }
 function renderActions(t) {
-  if (!isStaff()) { $("actions").innerHTML = '<p class="muted">You can view the current status of your request here.</p>'; return; }
+  if (!isStaff()) { renderCustomerComposer(t); return; }
   if (t.status === "Closed") { $("actions").innerHTML = '<p class="muted">This ticket is closed and cannot be changed.</p>'; return; }
   const statuses = ["Open", "In Progress", "Resolved", "Closed"];
   const priorities = ["Low", "Medium", "High", "Urgent"];
@@ -316,6 +331,62 @@ function renderActions(t) {
   $("aiDraft").onclick = runAiDraftReply;
   $("manualReply").onclick = showManualReply;
 }
+// Customer side of the thread: answer the team inside the
+// same ticket instead of opening a new one.
+function renderCustomerComposer(t) {
+  const open = t.status === "Open" || t.status === "In Progress";
+
+  if (!open) {
+    $("actions").innerHTML = '<p class="muted">This request has been resolved. Open a new ticket if you still need help.</p>';
+    return;
+  }
+
+  $("actions").innerHTML = `
+    <p class="muted full">Continue the conversation here — no new ticket needed.</p>
+    <label class="full">Your reply<textarea id="customerReplyText" class="ai-reply composer" rows="3" placeholder="Add to this conversation..."></textarea></label>
+    <button id="customerReplySend" class="primary">Send reply</button>
+    <p id="customerReplyMessage" class="action-message"></p>`;
+  $("customerReplySend").onclick = sendCustomerReply;
+}
+
+async function sendCustomerReply() {
+  const t = S.active, b = $("customerReplySend"), m = $("customerReplyMessage");
+  const text = $("customerReplyText").value.trim();
+
+  if (!text) { m.textContent = "Write your reply before sending."; return; }
+
+  b.disabled = true;
+  m.textContent = "";
+  m.className = "action-message";
+
+  try {
+    const d = await request(`/tickets/${t.ticket_id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ content: text })
+    });
+
+    // Re-render the thread and refresh the list: the
+    // ticket moves back to the New tab until we answer.
+    S.active = d.ticket;
+    renderDetails(d.ticket);
+    renderActions(d.ticket);
+    await loadTickets();
+
+    // renderActions rebuilt the message node, so look it
+    // up again instead of writing to the detached one.
+    const msg = $("customerReplyMessage");
+
+    if (msg) {
+      msg.textContent = "Reply sent — we'll get back to you here.";
+      msg.className = "action-message ok";
+    }
+  } catch (e) {
+    m.textContent = e.message || "Could not send your reply.";
+    m.className = "action-message";
+    b.disabled = false;
+  }
+}
+
 async function saveChanges() {
   const t = S.active, b = $("saveChanges"), m = $("actionMessage");
   b.disabled = true;

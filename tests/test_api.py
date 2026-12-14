@@ -1112,3 +1112,74 @@ def test_invalid_sort_order(client):
     )
 
     assert response.status_code == 422
+
+
+# --------------------------------------------------
+# SORT BY CREATION TIME (NEWEST FIRST)
+# --------------------------------------------------
+
+def test_sort_by_created_at_puts_newest_first(client):
+
+    headers = auth_headers(client)
+
+    for ticket_id in (1701, 1702, 1703, 1704):
+        post_ticket(client, ticket_id, headers=headers)
+
+    # Timestamps deliberately disagree with the ID order,
+    # and 1704 predates the column, so it has no date.
+    storage = client.app.state.storage
+
+    timestamps = {
+        1701: "2026-01-03 10:00:00",
+        1702: "2026-01-01 10:00:00",
+        1703: "2026-01-02 10:00:00",
+        1704: ""
+    }
+
+    with storage._connect() as connection:
+
+        for ticket_id, created_at in timestamps.items():
+            connection.execute(
+                "UPDATE tickets "
+                "SET created_at = ? "
+                "WHERE ticket_id = ?",
+                (created_at, ticket_id)
+            )
+
+    response = client.get(
+        "/tickets/",
+        params={
+            "sort_by": "created_at",
+            "sort_order": "desc"
+        },
+        headers=headers
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    # Newest first; the row without a date sorts last.
+    assert [
+        item["ticket_id"]
+        for item in data["items"]
+    ] == [1701, 1703, 1702, 1704]
+
+    assert (
+        data["items"][0]["created_at"]
+        == "2026-01-03 10:00:00"
+    )
+    assert data["items"][3]["created_at"] is None
+
+
+def test_invalid_sort_field_is_rejected(client):
+
+    response = client.get(
+        "/tickets/",
+        params={
+            "sort_by": "created"
+        },
+        headers=auth_headers(client)
+    )
+
+    assert response.status_code == 422

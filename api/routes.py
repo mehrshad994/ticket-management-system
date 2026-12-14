@@ -45,7 +45,8 @@ from api.schemas import (
     AssistantRequest,
     AssistantResponse,
     DraftReplyResponse,
-    ReplyCreate
+    ReplyCreate,
+    CustomerMessageCreate
 )
 
 
@@ -197,6 +198,18 @@ def serialize_ticket(ticket, current_user=None):
     # content: everyone with access to the ticket sees it.
     if getattr(ticket, "reply", None) is not None:
         details["reply"] = ticket.reply
+
+    # Same for the whole conversation and the creation
+    # time (used by the list to show newest first).
+    messages = getattr(ticket, "messages", None)
+
+    if messages:
+        details["messages"] = messages
+
+    created_at = getattr(ticket, "created_at", None)
+
+    if created_at:
+        details["created_at"] = created_at
 
     # Internal AI state (suggestions and unsent drafts)
     # never leaks to customers - it is advisory working
@@ -389,6 +402,7 @@ def get_all_tickets(
         le=100
     ),
     sort_by: Literal[
+        "created_at",
         "ticket_id",
         "priority",
         "status"
@@ -858,6 +872,90 @@ def send_reply(
 
     return {
         "ok": True,
+        "ticket": serialize_ticket(fresh, current_user)
+    }
+
+
+# --------------------------------------------------
+# CUSTOMER REPLY INSIDE THE TICKET THREAD
+# --------------------------------------------------
+
+@router.post(
+    "/{ticket_id}/messages",
+    status_code=status.HTTP_201_CREATED
+)
+def add_customer_message(
+    ticket_id: int,
+    data: CustomerMessageCreate,
+    request: Request,
+    current_user: User = Depends(get_current_user)
+):
+    """Let the customer answer inside the same ticket.
+
+    Inbound only: the customer continues the conversation
+    instead of opening a new ticket. It never triggers a
+    message back - staff still deliver replies through
+    POST /replies, which is the single outbound path.
+    """
+
+    manager = get_manager(request)
+
+    ticket = get_accessible_ticket(
+        manager,
+        ticket_id,
+        current_user
+    )
+
+    if current_user.role != UserRole.CUSTOMER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Staff replies are delivered through "
+                "POST /replies."
+            )
+        )
+
+    if ticket.status in (
+        TicketStatus.RESOLVED,
+        TicketStatus.CLOSED
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This ticket is already resolved. Open a "
+                "new ticket if you still need help."
+            )
+        )
+
+    content = (data.content or "").strip()
+
+    if not content:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Message content cannot be empty."
+        )
+
+    try:
+        message = request.app.state.storage.add_ticket_message(
+            ticket.ticket_id,
+            content,
+            current_user.user_id,
+            "customer"
+        )
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error)
+        )
+
+    # Refresh the in-memory ticket so the list buckets and
+    # the next detail render see the new last speaker.
+    fresh = manager.get_ticket(ticket.ticket_id)
+
+    return {
+        "ok": True,
+        "message": message,
         "ticket": serialize_ticket(fresh, current_user)
     }
 

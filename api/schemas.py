@@ -134,6 +134,31 @@ class ReplyCreate(BaseModel):
     )
 
 
+class CustomerMessageCreate(BaseModel):
+    """A customer's reply inside an open ticket thread."""
+
+    content: str = Field(
+        min_length=1,
+        max_length=10000,
+        description="Text the customer adds to the thread."
+    )
+
+
+class TicketMessage(BaseModel):
+    """One entry of the ticket conversation.
+
+    The original request (ticket description) is the
+    thread's first message but is not stored as a row.
+    """
+
+    message_id: int
+    sender_role: str = Field(
+        description="'customer' or 'staff'."
+    )
+    content: str
+    sent_at: str | None = None
+
+
 class TicketResponse(BaseModel):
 
     ticket_id: int
@@ -146,6 +171,14 @@ class TicketResponse(BaseModel):
     ai_suggestion: AITriageSuggestion | None = None
     ai_reply: AIReplyDraft | None = None
     reply: SentReply | None = None
+    created_at: str | None = None
+    messages: list[TicketMessage] = Field(
+        default_factory=list,
+        description=(
+            "Conversation after the original request; "
+            "populated on the ticket detail endpoint."
+        )
+    )
 
 
 # --------------------------------------------------

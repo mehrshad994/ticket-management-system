@@ -387,6 +387,29 @@ class ReplyDraft:
         }
 
 
+def conversation_block(ticket):
+    """The thread that followed the original request.
+
+    Returned empty for tickets with no replies yet, so the
+    payload stays identical for a fresh ticket.
+    """
+
+    messages = getattr(ticket, "messages", None) or []
+
+    if not messages:
+        return ""
+
+    lines = [
+        f"[{message.get('sender_role', 'customer')}] "
+        f"{message.get('content', '')}"
+        for message in messages
+    ]
+
+    return "\n\nCONVERSATION (oldest first):\n" + "\n".join(
+        lines
+    )
+
+
 def draft_reply(client, ticket, index, k: int = 4) -> ReplyDraft:
     """Retrieve knowledge and ask the model for a draft."""
 
@@ -395,7 +418,24 @@ def draft_reply(client, ticket, index, k: int = 4) -> ReplyDraft:
             "Knowledge base is not loaded."
         )
 
+    messages = getattr(ticket, "messages", None) or []
+
+    # The customer may have added to the thread since the
+    # ticket was opened: search on what they said last, not
+    # only on the original request.
+    latest_customer_message = next(
+        (
+            message.get("content", "")
+            for message in reversed(messages)
+            if message.get("sender_role") == "customer"
+        ),
+        None
+    )
+
     query = f"{ticket.subject} {ticket.description}"
+
+    if latest_customer_message:
+        query += f" {latest_customer_message}"
 
     results = index.search(query, k=k)
 
@@ -411,6 +451,7 @@ def draft_reply(client, ticket, index, k: int = 4) -> ReplyDraft:
             ensure_ascii=False,
             indent=2
         )
+        + conversation_block(ticket)
         + f"\n\nCONTEXT:\n{context}"
     )
 

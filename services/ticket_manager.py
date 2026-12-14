@@ -26,15 +26,24 @@ TICKET_BUCKETS = ("new", "working", "replied", "closed")
 def bucket_matches(bucket, ticket):
     """Python twin of the storage bucket conditions."""
 
-    answered = bool(
-        ticket.reply is not None
-        and getattr(ticket.reply, "content", None)
-    )
+    messages = getattr(ticket, "messages", None) or []
+
+    if messages:
+        last_role = messages[-1].get("sender_role")
+
+    elif getattr(ticket, "reply", None) is not None:
+        # Legacy ticket: a reply exists but no thread rows
+        # were written for it.
+        last_role = "staff"
+
+    else:
+        # Only the original request exists so far.
+        last_role = "customer"
 
     if bucket == "new":
         return (
             ticket.status == TicketStatus.OPEN
-            and not answered
+            and last_role == "customer"
         )
 
     if bucket == "working":
@@ -43,7 +52,7 @@ def bucket_matches(bucket, ticket):
     if bucket == "replied":
         return (
             ticket.status == TicketStatus.OPEN
-            and answered
+            and last_role == "staff"
         )
 
     return ticket.status in (
@@ -327,6 +336,7 @@ class TicketManager:
 
         allowed_sort_fields = [
             "ticket_id",
+            "created_at",
             "priority",
             "status"
         ]
@@ -422,6 +432,12 @@ class TicketManager:
         if sort_by == "ticket_id":
             def sort_key(ticket):
                 return ticket.ticket_id
+
+        elif sort_by == "created_at":
+            # Newest first when asked; tickets without a
+            # recorded timestamp sort after dated ones.
+            def sort_key(ticket):
+                return getattr(ticket, "created_at", None) or ""
 
         elif sort_by == "priority":
             def sort_key(ticket):
