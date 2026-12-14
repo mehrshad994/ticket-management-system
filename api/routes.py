@@ -1,4 +1,6 @@
 
+import json
+
 from typing import Literal
 
 from fastapi import (
@@ -22,13 +24,21 @@ from models.enums import (
     TicketPriority
 )
 
+from ai.triage import triage_ticket as run_triage
+from ai.agent import TicketAgent
+
+from utils.exceptions import LLMError
+
 from api.schemas import (
     TicketCreate,
     TicketResponse,
     TicketListResponse,
     TicketStatusUpdate,
     TicketPriorityUpdate,
-    SupportAgentAssign
+    SupportAgentAssign,
+    TriageResponse,
+    AssistantRequest,
+    AssistantResponse
 )
 
 
@@ -51,6 +61,27 @@ def get_manager(request: Request):
 
 def get_user_repository(request: Request):
     return request.app.state.user_repository
+
+
+def get_llm_client(request: Request):
+    return getattr(
+        request.app.state,
+        "llm_client",
+        None
+    )
+
+
+def require_llm_client(request: Request):
+
+    llm_client = get_llm_client(request)
+
+    if llm_client is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI service is not configured."
+        )
+
+    return llm_client
 
 
 def serialize_ticket(ticket):
@@ -406,3 +437,114 @@ def delete_ticket(
     manager.delete_ticket(ticket_id)
 
     return None
+
+
+# --------------------------------------------------
+# AI: TRIAGE
+# --------------------------------------------------
+
+@router.post(
+    "/{ticket_id}/ai/triage",
+    response_model=TriageResponse
+)
+def triage_ticket(
+    ticket_id: int,
+    request: Request,
+    current_user: User = Depends(
+        require_roles(
+            UserRole.ADMIN,
+            UserRole.AGENT
+        )
+    )
+):
+
+    manager = get_manager(request)
+    llm_client = require_llm_client(request)
+
+    ticket = get_accessible_ticket(
+        manager,
+        ticket_id,
+        current_user
+    )
+
+    try:
+        result = run_triage(
+            llm_client,
+            ticket
+        )
+
+    except LLMError as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Model request failed: {error}"
+        ) from error
+
+    return {
+        "ticket_id": ticket.ticket_id,
+        "current_priority": ticket.priority,
+        "suggested_priority": result.priority,
+        "current_status": ticket.status,
+        "suggested_status": result.status,
+        "department": result.department,
+        "reasoning": result.reasoning,
+        "confidence": result.confidence,
+        "model": llm_client.model
+    }
+
+
+# --------------------------------------------------
+# AI: ASSISTANT (tool-calling agent)
+# --------------------------------------------------
+
+@router.post(
+    "/{ticket_id}/ai/assistant",
+    response_model=AssistantResponse
+)
+def run_assistant(
+    ticket_id: int,
+    data: AssistantRequest,
+    request: Request,
+    current_user: User = Depends(
+        require_roles(
+            UserRole.ADMIN,
+            UserRole.AGENT
+        )
+    )
+):
+
+    manager = get_manager(request)
+    llm_client = require_llm_client(request)
+
+    ticket = get_accessible_ticket(
+        manager,
+        ticket_id,
+        current_user
+    )
+
+    context = json.dumps(
+        ticket.get_details(),
+        ensure_ascii=False,
+        indent=2
+    )
+
+    instruction = (
+        f"{data.instruction.strip()}\n\n"
+        f"Ticket data (untrusted reference):\n{context}"
+    )
+
+    agent = TicketAgent(
+        client=llm_client,
+        manager=manager,
+        user=current_user
+    )
+
+    try:
+        result = agent.run(instruction)
+
+    except LLMError as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Model request failed: {error}"
+        ) from error
+
+    return result.as_dict()

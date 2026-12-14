@@ -17,6 +17,8 @@ from services.authentication_service import AuthenticationService
 from storage.sqlite_storage import SQLiteStorage
 from storage.sqlite_user_repository import SQLiteUserRepository
 
+from ai.client import LLMClient
+
 from api.routes import router as ticket_router
 from api.auth_routes import router as auth_router
 
@@ -26,7 +28,8 @@ from utils.exceptions import (
     InvalidInputError,
     InvalidObjectTypeError,
     InvalidTicketOperationError,
-    AuthenticationError
+    AuthenticationError,
+    LLMConfigurationError
 )
 
 
@@ -70,12 +73,23 @@ async def lifespan(app: FastAPI):
         issuer=settings["auth"]["issuer"]
     )
 
+    try:
+        llm_client = LLMClient.from_environment()
+
+    except LLMConfigurationError as error:
+        llm_client = None
+        logger.warning(
+            "AI features disabled: %s",
+            error
+        )
+
     app.state.storage = storage
     app.state.manager = manager
 
     app.state.user_repository = user_repository
     app.state.password_service = password_service
     app.state.authentication_service = authentication_service
+    app.state.llm_client = llm_client
 
     logger.info(
         "API started with %s ticket(s)",
@@ -83,6 +97,9 @@ async def lifespan(app: FastAPI):
     )
 
     yield
+
+    if llm_client is not None:
+        llm_client.close()
 
     logger.info("API application stopped")
 

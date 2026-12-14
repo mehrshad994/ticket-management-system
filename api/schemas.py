@@ -143,3 +143,47 @@ class CurrentUserResponse(BaseModel):
     email: str
     role: str
     is_active: bool
+
+
+# --------------------------------------------------
+# AI SCHEMAS
+# --------------------------------------------------
+
+
+class TriageResponse(BaseModel):
+
+    ticket_id: int
+    current_priority: TicketPriority
+    suggested_priority: TicketPriority
+    current_status: TicketStatus
+    suggested_status: TicketStatus
+    department: str
+    reasoning: str
+    confidence: float
+    model: str
+
+
+class AssistantRequest(BaseModel):
+
+    instruction: str = Field(
+        min_length=1,
+        max_length=2000
+    )
+
+
+class ToolExecutionResponse(BaseModel):
+
+    name: str
+    arguments: dict
+    result: str
+
+
+class AssistantResponse(BaseModel):
+
+    content: str | None
+    steps: int
+    stopped_reason: str
+    tool_executions: list[ToolExecutionResponse]
+    input_tokens: int | None
+    output_tokens: int | None
+    latency_ms: int
