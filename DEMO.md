@@ -116,6 +116,10 @@ python -m pytest -q
 - بگو: «AI هیچ‌وقت مستقیم پیام نمی‌فرسته؛ تنها مسیر
   ارسال `POST /tickets/{id}/replies` است که نقش
   Admin/Agent می‌خواد و مشتری 403 می‌گیره.»
+- اگر مدل در دسترس نباشد (خطای provider)، پنل به‌جای
+  پنهان‌شدن پیام `failed` نشون می‌ده و به دکمه‌ی
+  `✉ Reply to customer` اشاره می‌کنه — پاسخ دستی
+  بدون هیچ AI همیشه کار می‌کنه
 
 ### ۷. ⏱ Follow-up watcher (۱ دقیقه) — رویدادمحور
 - `✦ AI insights` را باز کن و اسکرول کن به بخش
@@ -136,6 +140,8 @@ python -m pytest -q
   `✎ Draft reply` را بزن
 - نشان بده: پاسخ grounded («5 to 10 business days») و
   chip منبع **`Refunds and Billing`**
+- textarea قابل ویرایش است و `Send to customer`
+  مستقیم زیرش هست — ارسال باز هم فقط با کلیک انسان
 - بگو: «بازیابی BM25 روی knowledge base داخلی، پاسخ
   فقط از context، و منابع واقعاً cite‌شده.»
 

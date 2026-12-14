@@ -286,12 +286,15 @@ function renderActions(t) {
   let html = `<label>Status<select id="actionStatus">${statuses.map(x => `<option ${x === t.status ? "selected" : ""}>${x}</option>`).join("")}</select></label><label>Priority<select id="actionPriority">${priorities.map(x => `<option ${x === t.priority ? "selected" : ""}>${x}</option>`).join("")}</select></label><button id="saveChanges" class="primary">Save changes</button>`;
   if (role() === "Admin") html += `<button id="assignAgent" class="secondary">Assign agent</button>`;
   html += `<button id="aiTriage" class="secondary">✨ AI triage</button><button id="aiDraft" class="secondary">✎ Draft reply</button>`;
+  // Manual reply: works with or without the AI layer.
+  html += `<button id="manualReply" class="secondary">✉ Reply to customer</button>`;
   html += '<p id="actionMessage" class="action-message"></p>';
   $("actions").innerHTML = html;
   $("saveChanges").onclick = saveChanges;
   if ($("assignAgent")) $("assignAgent").onclick = showAssign;
   $("aiTriage").onclick = runAiTriage;
   $("aiDraft").onclick = runAiDraftReply;
+  $("manualReply").onclick = showManualReply;
 }
 async function saveChanges() {
   const t = S.active, b = $("saveChanges"), m = $("actionMessage");
@@ -392,12 +395,14 @@ function maybeShowAiSuggestion(t) {
   if (s && s.state === "ready") showStoredTriage(t, s);
   else if (s && s.state === "pending")
     aiPanelShow('<div class="ai-head"><span class="ai-badge">AI TRIAGE · AUTO</span><span class="ai-model">background run</span></div><p class="ai-loading">✨ The AI is triaging this ticket in the background…</p>');
+  else if (s && s.state === "error")
+    aiPanelShow('<div class="ai-head"><span class="ai-badge">AI TRIAGE · AUTO</span><span class="ai-model">failed</span></div><p class="ai-error">The model could not triage this ticket (provider error). Nothing was changed — set priority and status yourself below.</p>');
 
   if (r && r.state === "ready") showStoredReply(t, r);
   else if (r && r.state === "pending")
     aiReplyPanelShow('<div class="ai-head"><span class="ai-badge">AI REPLY · AUTO</span><span class="ai-model">background run</span></div><p class="ai-loading">✎ Drafting a grounded first reply…</p>');
-
-  // "error" states stay quiet: the manual buttons work.
+  else if (r && r.state === "error")
+    aiReplyPanelShow('<div class="ai-head"><span class="ai-badge">AI REPLY · AUTO</span><span class="ai-model">failed</span></div><p class="ai-error">The model could not draft a reply (provider error). Write your own with «✉ Reply to customer» — the AI is optional.</p>');
 
   const waiting = [s, r].some(x => x && x.state === "pending");
 
@@ -438,13 +443,51 @@ function showStoredReply(t, r) {
 }
 
 async function sendAiReply() {
+  await deliverReply({
+    textId: "aiReplyText",
+    btnId: "aiSendReply",
+    msgId: "replyMessage",
+    btnLabel: "Send to customer"
+  });
+}
+
+// Manual reply: the operator writes the answer themselves.
+// Same endpoint, no AI involved - available even when the
+// model is down or the draft failed.
+function showManualReply() {
+  const existing = S.active?.reply?.content || "";
+
+  aiReplyPanelShow(`
+    <div class="ai-head"><span class="ai-badge">REPLY TO CUSTOMER</span><span class="ai-model">written by you</span></div>
+    <p class="ai-reply-label">YOUR REPLY</p>
+    <textarea id="manualReplyText" class="ai-reply" rows="7" placeholder="Write the answer for the customer...">${esc(existing)}</textarea>
+    <p class="ai-reply-note">Sent to the customer only when you click Send.</p>
+    <div class="ai-actions"><button id="manualSendReply" class="primary">Send to customer</button><button id="manualCancelReply" class="secondary">Cancel</button></div>
+    <p id="replyMessage" class="action-message"></p>`);
+
+  $("manualSendReply").onclick = () => deliverReply({
+    textId: "manualReplyText",
+    btnId: "manualSendReply",
+    msgId: "replyMessage",
+    btnLabel: "Send to customer"
+  });
+
+  $("manualCancelReply").onclick = () => {
+    $("replyPanel").classList.add("hidden");
+    $("replyPanel").innerHTML = "";
+  };
+
+  $("manualReplyText").focus();
+}
+
+async function deliverReply({ textId, btnId, msgId, btnLabel }) {
   const ticketId = S.active?.ticket_id;
-  const content = $("aiReplyText")?.value.trim() || "";
-  const b = $("aiSendReply");
-  const m = $("replyMessage");
+  const content = $(textId)?.value.trim() || "";
+  const b = $(btnId);
+  const m = $(msgId);
 
   if (!content) {
-    m.textContent = "Write or keep the reply text before sending.";
+    m.textContent = "Write the reply before sending.";
     m.className = "action-message";
     return;
   }
@@ -460,22 +503,23 @@ async function sendAiReply() {
 
     S.active = res.ticket;
     stopAiPoll();
+
+    // Close whichever panel the send came from.
+    $("aiPanel").classList.add("hidden");
     $("replyPanel").classList.add("hidden");
-    $("replyPanel").innerHTML = "";
 
     renderDetails(S.active);
+    renderActions(S.active);
     loadTickets();
 
-    m.textContent = "Reply sent to the customer ✓";
-    m.className = "action-message success-text";
     $("replyPanel").classList.remove("hidden");
     $("replyPanel").innerHTML =
       '<div class="ai-head"><span class="ai-badge">REPLY SENT</span></div>' +
       '<p class="ai-reply-note">The customer can now see this reply on the ticket.</p>';
-    notice("Reply sent to the customer.");
+    notice("Reply sent to the customer.", "success");
   } catch (error) {
     b.disabled = false;
-    b.textContent = "Send to customer";
+    b.textContent = btnLabel;
     m.textContent = error.message || "Could not send the reply.";
     m.className = "action-message";
   }
@@ -534,8 +578,10 @@ function startAiPoll(ticketId) {
     if (r && r.state === "ready") showStoredReply(fresh, r);
     else if (r && r.state === "pending") stillWaiting = true;
 
-    if (s && s.state === "error") $("aiPanel").classList.add("hidden");
-    if (r && r.state === "error") $("replyPanel").classList.add("hidden");
+    // On error, show the explanation instead of hiding it -
+    // the operator must know the AI is unavailable.
+    if (s && s.state === "error") maybeShowAiSuggestion(fresh);
+    if (r && r.state === "error") maybeShowAiSuggestion(fresh);
 
     if (stillWaiting && tries < 6) S.aiTimer = setTimeout(step, 2000);
     else S.aiTimer = null;
@@ -568,13 +614,23 @@ async function runAiDraftReply() {
     const d = await request(`/tickets/${t.ticket_id}/ai/draft-reply`, { method: "POST" });
     aiPanelShow(`
       <div class="ai-head"><span class="ai-badge">DRAFT REPLY</span><span class="ai-model">${esc(d.model)} · ${d.latency_ms}ms</span></div>
-      <textarea id="aiReplyText" class="ai-reply" readonly>${esc(d.reply)}</textarea>
+      <p class="ai-reply-label">DRAFT — EDIT BEFORE SENDING</p>
+      <textarea id="aiDraftText" class="ai-reply" rows="7">${esc(d.reply)}</textarea>
       ${d.sources.length ? `<div class="ai-sources">${d.sources.map(s => `<span class="ai-source">${esc(s)}</span>`).join("")}</div>` : '<p class="ai-error">No knowledge base match — a human should write this reply.</p>'}
-      <div class="ai-actions"><button id="aiCopy" class="primary">Copy reply</button><button id="aiDismiss" class="secondary">Dismiss</button></div>
+      <p class="ai-reply-note">Nothing is sent automatically. Review, edit if needed, then send it yourself.</p>
+      <div class="ai-actions"><button id="aiDraftSend" class="primary">Send to customer</button><button id="aiDraftCopy" class="secondary">Copy</button><button id="aiDismiss" class="secondary">Dismiss</button></div>
       <p id="aiMessage" class="action-message"></p>`);
-    $("aiCopy").onclick = async () => {
+    // Same delivery path as every other reply: the draft
+    // only reaches the customer when the operator clicks Send.
+    $("aiDraftSend").onclick = () => deliverReply({
+      textId: "aiDraftText",
+      btnId: "aiDraftSend",
+      msgId: "aiMessage",
+      btnLabel: "Send to customer"
+    });
+    $("aiDraftCopy").onclick = async () => {
       try {
-        await navigator.clipboard.writeText(d.reply);
+        await navigator.clipboard.writeText($("aiDraftText").value);
         $("aiMessage").textContent = "Copied to clipboard.";
         $("aiMessage").style.color = "#8fe3ff";
       } catch { $("aiMessage").textContent = "Select the text and copy manually."; }

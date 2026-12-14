@@ -55,6 +55,15 @@ The only path that ever reaches a customer is
   content and is visible to everyone with access.
 - Nothing in the system - background tasks, watcher or
   agent loop - can call this endpoint on its own.
+- The human entry point never depends on the AI layer:
+  the `✉ Reply to customer` button opens the same send
+  path without any model involved, so operators can
+  answer even when the provider is down or a background
+  run failed.
+- Failed background runs are surfaced, not hidden: an
+  `error` state renders a `failed` panel that names the
+  problem and points at the manual reply button, instead
+  of silently showing nothing.
 
 ## Autonomous layer (event-driven)
 
